@@ -1,0 +1,12 @@
+/target
+/dist
+**/*.rs.bk
+*.db
+*.db-shm
+*.db-wal
+*.html
+!samples/**
+.env
+.env.*
+.DS_Store
+Thumbs.db

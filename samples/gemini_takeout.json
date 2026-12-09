@@ -1,0 +1,12 @@
+[
+  {
+    "header": "Gemini Apps",
+    "title": "Prompted Summarize the history of BPE tokenization",
+    "time": "2026-03-10T16:40:00Z",
+    "safeHtmlItem": [
+      {
+        "html": "<p>Byte Pair Encoding (BPE) started as a data compression algorithm in 1994 and was adapted for neural machine translation in 2016 before becoming standard in modern LLMs.</p>"
+      }
+    ]
+  }
+]

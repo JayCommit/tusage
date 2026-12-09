@@ -1,0 +1,2 @@
+{"type":"session_meta","timestamp":"2026-04-02T11:00:00Z","payload":{"id":"codex-sess-7","cwd":"/home/dev/api","model":"o3-mini"}}
+{"type":"event_msg","timestamp":"2026-04-02T11:01:15Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":5100,"output_tokens":880,"cached_input_tokens":2000,"reasoning_output_tokens":640}}}}

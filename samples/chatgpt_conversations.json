@@ -1,0 +1,27 @@
+[
+  {
+    "id": "conv-gpt-1",
+    "title": "Rust SQLite architecture",
+    "create_time": 1739540000.0,
+    "default_model_slug": "gpt-4o",
+    "mapping": {
+      "n1": {
+        "message": {
+          "id": "m1",
+          "author": { "role": "user" },
+          "create_time": 1739540010.0,
+          "content": { "parts": ["How should I structure a cross-platform Rust CLI with bundled SQLite?"] }
+        }
+      },
+      "n2": {
+        "message": {
+          "id": "m2",
+          "author": { "role": "assistant" },
+          "create_time": 1739540025.0,
+          "metadata": { "model_slug": "gpt-4o" },
+          "content": { "parts": ["Use rusqlite with the bundled feature so SQLite compiles statically on Windows, macOS, and Linux without system dependencies. Combine it with directories for OS-native paths and clap for subcommands."] }
+        }
+      }
+    }
+  }
+]

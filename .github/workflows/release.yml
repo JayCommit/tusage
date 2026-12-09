@@ -1,0 +1,85 @@
+name: Release
+
+# Push a tag like v0.1.0 to build and publish a release.
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust and cross-compile tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 zip
+          rustup update stable
+          rustup default stable
+          rustup target add x86_64-pc-windows-gnu
+          rustup component add clippy rustfmt
+          rustc --version
+          cargo --version
+
+      - name: Check formatting, lint and test
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+
+      - name: Build Linux and Windows binaries
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          # Stamp Cargo.toml so `tusage --version` matches the release tag
+          SEMVER="${TAG#v}"
+          if ! [[ "$SEMVER" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid semver version: '${SEMVER}' (from tag '${TAG}')" >&2
+            exit 1
+          fi
+          sed -i "0,/^version = \".*\"/s//version = \"${SEMVER}\"/" Cargo.toml
+
+          # Linux x86_64
+          cargo build --release
+
+          # Windows x86_64
+          CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc \
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
+          cargo build --release --target x86_64-pc-windows-gnu
+
+          mkdir -p dist
+          cp target/release/tusage dist/tusage-linux-x86_64
+          cp target/x86_64-pc-windows-gnu/release/tusage.exe dist/tusage-windows-x86_64.exe
+
+          (cd dist && tar -czf tusage-linux-x86_64.tar.gz tusage-linux-x86_64)
+          (cd dist && zip -q tusage-windows-x86_64.zip tusage-windows-x86_64.exe)
+          (cd dist && sha256sum tusage-linux-x86_64 tusage-linux-x86_64.tar.gz tusage-windows-x86_64.exe tusage-windows-x86_64.zip > SHA256SUMS.txt)
+
+          ls -lh dist/
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          PRERELEASE=""
+          case "$TAG" in
+            *-*) PRERELEASE="--prerelease" ;;
+          esac
+          gh release create "$TAG" \
+            --title "tusage $TAG" \
+            --generate-notes \
+            $PRERELEASE \
+            dist/tusage-linux-x86_64 \
+            dist/tusage-linux-x86_64.tar.gz \
+            dist/tusage-windows-x86_64.exe \
+            dist/tusage-windows-x86_64.zip \
+            dist/SHA256SUMS.txt

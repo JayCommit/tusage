@@ -1,0 +1,31 @@
+{
+  "conversations": [
+    {
+      "conversation": {
+        "id": "grok-c1",
+        "title": "xAI Grok Rust tips",
+        "create_time": "2026-03-04T19:00:00Z"
+      },
+      "responses": [
+        {
+          "response": {
+            "_id": "gr-1",
+            "sender": "human",
+            "message": "What is the cleanest way to parse flexible JSON schemas in Rust?",
+            "model": "grok-3",
+            "create_time": "2026-03-04T19:00:05Z"
+          }
+        },
+        {
+          "response": {
+            "_id": "gr-2",
+            "sender": "assistant",
+            "message": "Use serde_json::Value with pointer() lookups when upstream export schemas evolve across versions.",
+            "model": "grok-3",
+            "create_time": "2026-03-04T19:00:18Z"
+          }
+        }
+      ]
+    }
+  ]
+}

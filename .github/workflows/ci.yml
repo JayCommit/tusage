@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify installer script
+        shell: bash
+        run: |
+          set -euo pipefail
+          sh -n install.sh
+          if TUSAGE_INSTALL_DIR='/tmp/bad"dir' sh install.sh >/dev/null 2>&1; then
+            echo "Expected invalid TUSAGE_INSTALL_DIR to fail" >&2
+            exit 1
+          fi
+
+      - name: Set up Rust
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+          rustup update stable
+          rustup default stable
+          rustup target add x86_64-pc-windows-gnu
+          rustup component add clippy rustfmt
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Clippy (Linux)
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Clippy (Windows)
+        run: cargo clippy --target x86_64-pc-windows-gnu --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test
