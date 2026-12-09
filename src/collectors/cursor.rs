@@ -6,7 +6,7 @@ use crate::model::{deterministic_id, SourceKind, TokenAccuracy, UsageEvent};
 use crate::pricing::estimate_cost_with_provider;
 use crate::tokenizer::count_tokens;
 use anyhow::Result;
-use chrono::Utc;
+use jiff::Timestamp;
 use serde_json::Value;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -131,7 +131,7 @@ pub fn parse_cursor_csv(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
         };
 
         let date_str = idx_date.and_then(|i| rec.get(i)).unwrap_or("");
-        let timestamp = parse_timestamp_str(date_str).unwrap_or_else(Utc::now);
+        let timestamp = parse_timestamp_str(date_str).unwrap_or_else(Timestamp::now);
         let model = idx_model
             .and_then(|i| rec.get(i))
             .map(|s| s.trim().to_string())
@@ -255,7 +255,7 @@ pub fn parse_state_vscdb(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
                         .or_else(|| v.get("timestamp"))
                         .or_else(|| v.pointer("/timingInfo/clientStartTime"))
                         .and_then(parse_timestamp_value)
-                        .unwrap_or_else(Utc::now);
+                        .unwrap_or_else(Timestamp::now);
 
                     let mut input = v
                         .pointer("/tokenCount/inputTokens")
@@ -346,7 +346,7 @@ pub fn parse_state_vscdb(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
                         let ts = item
                             .get("unixMs")
                             .and_then(parse_timestamp_value)
-                            .unwrap_or_else(Utc::now);
+                            .unwrap_or_else(Timestamp::now);
                         let est = count_tokens(text, Some("cursor-composer"));
                         if est == 0 {
                             continue;
@@ -400,8 +400,8 @@ fn parse_agent_transcript_jsonl(path: &Path, out: &mut Vec<UsageEvent>) -> Resul
         .metadata()
         .and_then(|m| m.modified())
         .ok()
-        .map(chrono::DateTime::<Utc>::from)
-        .unwrap_or_else(Utc::now);
+        .and_then(|time| Timestamp::try_from(time).ok())
+        .unwrap_or_else(Timestamp::now);
 
     for (idx, line_res) in reader.lines().enumerate() {
         let line = match line_res {
@@ -491,8 +491,8 @@ fn parse_chat_store_db(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
         .metadata()
         .and_then(|m| m.modified())
         .ok()
-        .map(chrono::DateTime::<Utc>::from)
-        .unwrap_or_else(Utc::now);
+        .and_then(|time| Timestamp::try_from(time).ok())
+        .unwrap_or_else(Timestamp::now);
 
     let mut stmt = conn.prepare("SELECT id, data FROM blobs ORDER BY rowid ASC")?;
     let rows = stmt.query_map([], |row| {

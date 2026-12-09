@@ -1,6 +1,8 @@
-use crate::model::{AggregateRow, ImportStats, QueryFilter, SourceKind, TokenAccuracy, UsageEvent};
+use crate::model::{
+    format_timestamp, AggregateRow, ImportStats, QueryFilter, SourceKind, TokenAccuracy, UsageEvent,
+};
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{params, types::Value, Connection};
 use std::path::Path;
 use std::str::FromStr;
@@ -260,7 +262,7 @@ impl Database {
             for ev in events {
                 let changed = stmt.execute(params![
                     ev.id,
-                    ev.timestamp.to_rfc3339(),
+                    format_timestamp(ev.timestamp),
                     ev.provider,
                     ev.source,
                     ev.source_kind.as_str(),
@@ -305,11 +307,11 @@ impl Database {
         }
         if let Some(since) = filter.since {
             clauses.push("timestamp >= ?".to_string());
-            values.push(Value::Text(since.to_rfc3339()));
+            values.push(Value::Text(format_timestamp(since)));
         }
         if let Some(until) = filter.until {
             clauses.push("timestamp <= ?".to_string());
-            values.push(Value::Text(until.to_rfc3339()));
+            values.push(Value::Text(format_timestamp(until)));
         }
 
         if clauses.is_empty() {
@@ -335,9 +337,9 @@ impl Database {
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values), |row| {
             let ts_str: String = row.get(1)?;
-            let ts = DateTime::parse_from_rfc3339(&ts_str)
-                .map(|d| d.with_timezone(&Utc))
-                .unwrap_or_else(|_| Utc::now());
+            let ts = ts_str
+                .parse::<Timestamp>()
+                .unwrap_or_else(|_| Timestamp::now());
             let sk: String = row.get(4)?;
             let acc: String = row.get(12)?;
             Ok(UsageEvent {

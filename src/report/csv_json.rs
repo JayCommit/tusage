@@ -1,4 +1,4 @@
-use crate::model::UsageEvent;
+use crate::model::{format_timestamp, UsageEvent};
 use anyhow::Result;
 use std::borrow::Cow;
 use std::path::Path;
@@ -56,7 +56,7 @@ pub fn export_csv(events: &[UsageEvent], out_path: &Path) -> Result<()> {
 
         wtr.write_record([
             ev.id.as_str(),
-            &ev.timestamp.to_rfc3339(),
+            &format_timestamp(ev.timestamp),
             provider.as_ref(),
             source.as_ref(),
             ev.source_kind.as_str(),

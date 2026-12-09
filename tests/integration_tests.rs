@@ -589,7 +589,7 @@ fn test_grok_chat_history_and_antigravity_gen_metadata_db() {
 
 #[test]
 fn test_html_xss_and_csv_formula_injection_sanitization() {
-    use chrono::Utc;
+    use jiff::Timestamp;
     use tusage::model::{AggregateRow, SourceKind, UsageEvent};
 
     let dir = tempdir().unwrap();
@@ -631,7 +631,7 @@ fn test_html_xss_and_csv_formula_injection_sanitization() {
 
     let ev = UsageEvent {
         id: "csv-inj-1".to_string(),
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         provider: "openai".to_string(),
         source: "test".to_string(),
         source_kind: SourceKind::LocalLog,
@@ -675,7 +675,7 @@ fn test_cursor_csv_rejects_unrelated_usage_csv() {
 
 #[test]
 fn test_api_page_parsers_offline() {
-    use chrono::Utc;
+    use jiff::Timestamp;
     use serde_json::json;
     use tusage::collectors::apis;
 
@@ -700,7 +700,7 @@ fn test_api_page_parsers_offline() {
             ]
         }]
     });
-    let oa_evs = apis::parse_openai_usage_page(&openai_json, Utc::now());
+    let oa_evs = apis::parse_openai_usage_page(&openai_json, Timestamp::now());
     assert_eq!(oa_evs.len(), 2);
     assert_ne!(
         oa_evs[0].id, oa_evs[1].id,
@@ -727,7 +727,7 @@ fn test_api_page_parsers_offline() {
             }]
         }]
     });
-    let ant_evs = apis::parse_anthropic_usage_page(&anthropic_json, Utc::now());
+    let ant_evs = apis::parse_anthropic_usage_page(&anthropic_json, Timestamp::now());
     assert_eq!(ant_evs.len(), 1);
     assert_eq!(ant_evs[0].provider, "claude");
     assert_eq!(ant_evs[0].input_tokens, 3000);
@@ -763,7 +763,7 @@ fn test_api_page_parsers_offline() {
 
 #[test]
 fn test_db_monotonic_upsert_filters_grouping_reset_and_permissions() {
-    use chrono::DateTime;
+    use jiff::Timestamp;
     use tusage::model::{SourceKind, UsageEvent};
 
     let dir = tempdir().unwrap();
@@ -783,12 +783,8 @@ fn test_db_monotonic_upsert_filters_grouping_reset_and_permissions() {
         assert_eq!(dir_mode, 0o700, "SQLite DB parent dir must be 0700 on Unix");
     }
 
-    let ts1 = DateTime::parse_from_rfc3339("2026-11-15T10:00:00Z")
-        .unwrap()
-        .with_timezone(&chrono::Utc);
-    let ts2 = DateTime::parse_from_rfc3339("2026-12-05T15:00:00Z")
-        .unwrap()
-        .with_timezone(&chrono::Utc);
+    let ts1 = "2026-11-15T10:00:00Z".parse::<Timestamp>().unwrap();
+    let ts2 = "2026-12-05T15:00:00Z".parse::<Timestamp>().unwrap();
 
     let partial = UsageEvent {
         id: "stream-msg-1".to_string(),
@@ -865,16 +861,8 @@ fn test_db_monotonic_upsert_filters_grouping_reset_and_permissions() {
     assert_eq!(claude_totals.total_tokens, 1500);
 
     let f_dec = QueryFilter {
-        since: Some(
-            DateTime::parse_from_rfc3339("2026-12-01T00:00:00Z")
-                .unwrap()
-                .with_timezone(&chrono::Utc),
-        ),
-        until: Some(
-            DateTime::parse_from_rfc3339("2026-12-31T23:59:59Z")
-                .unwrap()
-                .with_timezone(&chrono::Utc),
-        ),
+        since: Some("2026-12-01T00:00:00Z".parse::<Timestamp>().unwrap()),
+        until: Some("2026-12-31T23:59:59Z".parse::<Timestamp>().unwrap()),
         model: Some("gpt-4o".to_string()),
         ..Default::default()
     };
@@ -1060,7 +1048,7 @@ fn test_cli_binary_end_to_end() {
 
 #[test]
 fn test_final_audit_regressions() {
-    use chrono::Utc;
+    use jiff::Timestamp;
     use tusage::collectors::parse_until_timestamp_str;
     use tusage::model::{SourceKind, UsageEvent};
     use tusage::report::format_usd;
@@ -1072,7 +1060,7 @@ fn test_final_audit_regressions() {
 
     let until_end = parse_until_timestamp_str("2026-01-31").unwrap();
     assert_eq!(
-        until_end.format("%Y-%m-%d %H:%M:%S").to_string(),
+        until_end.strftime("%Y-%m-%d %H:%M:%S").to_string(),
         "2026-01-31 23:59:59"
     );
 
@@ -1080,7 +1068,7 @@ fn test_final_audit_regressions() {
 
     let ev = UsageEvent {
         id: "csv-ws-1".to_string(),
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         provider: "openai".to_string(),
         source: "test".to_string(),
         source_kind: SourceKind::LocalLog,

@@ -4,7 +4,7 @@ use crate::model::{deterministic_id, SourceKind, TokenAccuracy, UsageEvent};
 use crate::pricing::estimate_cost_usd;
 use crate::tokenizer::count_tokens;
 use anyhow::Result;
-use chrono::Utc;
+use jiff::Timestamp;
 use std::path::Path;
 
 pub fn collect_path(path: &Path) -> Result<Vec<UsageEvent>> {
@@ -41,7 +41,7 @@ pub fn collect_path(path: &Path) -> Result<Vec<UsageEvent>> {
         let timestamp = dt_opt
             .as_deref()
             .and_then(parse_timestamp_str)
-            .unwrap_or_else(Utc::now);
+            .unwrap_or_else(Timestamp::now);
 
         let (input, output, accuracy) = match (in_opt, out_opt) {
             (Some(i), Some(o)) if i > 0 || o > 0 => {

@@ -14,6 +14,7 @@ use crate::report::{
 };
 use anyhow::Result;
 use comfy_table::{Attribute, Cell, CellAlignment, Color};
+use jiff::Timestamp;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -250,8 +251,8 @@ fn detect_api_local_overlap_providers(db: &Database) -> Result<Vec<String>> {
 fn sync_discovered_credential(
     db: &mut Database,
     cred: &DiscoveredCredential,
-    since: chrono::DateTime<chrono::Utc>,
-    until: chrono::DateTime<chrono::Utc>,
+    since: Timestamp,
+    until: Timestamp,
 ) -> Result<CollectorRunRow> {
     match cred.provider {
         ApiProvider::OpenAi => {

@@ -1,7 +1,7 @@
 use crate::model::AggregateRow;
 use crate::report::{format_compact, format_tokens, format_usd};
 use anyhow::Result;
-use chrono::Utc;
+use jiff::Timestamp;
 use std::path::Path;
 
 /// Escape `<`, `>`, `&`, U+2028, and U+2029 so JSON embedded in `<script>` cannot break out (XSS).
@@ -27,7 +27,7 @@ pub fn export_html(
     let source_json = json_for_script(by_source)?;
     let model_json = json_for_script(by_model)?;
     let month_json = json_for_script(by_month)?;
-    let generated_at = Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
+    let generated_at = Timestamp::now().strftime("%Y-%m-%d %H:%M UTC").to_string();
 
     let exact_pct = if totals.total_tokens > 0 {
         (totals.exact_tokens as f64 / totals.total_tokens as f64) * 100.0

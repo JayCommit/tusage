@@ -1,3 +1,4 @@
+use jiff::Timestamp;
 use rusqlite::{types::ValueRef, Connection, OpenFlags};
 use serde_json::Value;
 use std::io::Read;
@@ -189,11 +190,12 @@ pub fn extract_json_text(v: &Value) -> String {
     out
 }
 
-pub fn file_mtime_utc(path: &Path) -> chrono::DateTime<chrono::Utc> {
+pub fn file_mtime_utc(path: &Path) -> Timestamp {
     std::fs::metadata(path)
         .and_then(|m| m.modified())
-        .map(chrono::DateTime::<chrono::Utc>::from)
-        .unwrap_or_else(|_| chrono::Utc::now())
+        .ok()
+        .and_then(|time| Timestamp::try_from(time).ok())
+        .unwrap_or_else(Timestamp::now)
 }
 
 pub fn read_to_string_capped(path: &Path, max_bytes: u64) -> anyhow::Result<String> {

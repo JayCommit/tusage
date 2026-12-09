@@ -3,7 +3,7 @@ use crate::collectors::parse_timestamp_value;
 use crate::model::{deterministic_id, SourceKind, TokenAccuracy, UsageEvent};
 use crate::pricing::estimate_cost_with_provider;
 use anyhow::Result;
-use chrono::Utc;
+use jiff::Timestamp;
 use serde_json::Value;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -199,7 +199,7 @@ pub fn parse_jsonl_file(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
         let timestamp = v
             .get("timestamp")
             .and_then(parse_timestamp_value)
-            .unwrap_or_else(Utc::now);
+            .unwrap_or_else(Timestamp::now);
 
         let provider = if model_provider_hint.eq_ignore_ascii_case("ollama")
             || model_provider_hint.eq_ignore_ascii_case("lmstudio")

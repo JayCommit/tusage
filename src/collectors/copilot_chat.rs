@@ -4,7 +4,7 @@ use crate::model::{deterministic_id, SourceKind, TokenAccuracy, UsageEvent};
 use crate::pricing::estimate_cost_usd;
 use crate::tokenizer::count_tokens;
 use anyhow::Result;
-use chrono::Utc;
+use jiff::Timestamp;
 use serde_json::Value;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -65,7 +65,7 @@ fn dispatch_file(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
 fn push_copilot_request(
     req: &Value,
     session_id: &Option<String>,
-    fallback_ts: chrono::DateTime<Utc>,
+    fallback_ts: Timestamp,
     idx: usize,
     out: &mut Vec<UsageEvent>,
 ) {
@@ -166,7 +166,7 @@ pub fn parse_chat_session_json(path: &Path, out: &mut Vec<UsageEvent>) -> Result
     let fallback_ts = v
         .get("creationDate")
         .and_then(parse_timestamp_value)
-        .unwrap_or_else(Utc::now);
+        .unwrap_or_else(Timestamp::now);
 
     for (idx, req) in requests.iter().enumerate() {
         push_copilot_request(req, &session_id, fallback_ts, idx, out);
@@ -187,8 +187,8 @@ pub fn parse_chat_session_jsonl(path: &Path, out: &mut Vec<UsageEvent>) -> Resul
         .metadata()
         .and_then(|m| m.modified())
         .ok()
-        .map(chrono::DateTime::<Utc>::from)
-        .unwrap_or_else(Utc::now);
+        .and_then(|time| Timestamp::try_from(time).ok())
+        .unwrap_or_else(Timestamp::now);
 
     let mut req_idx = 0usize;
 

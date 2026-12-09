@@ -16,10 +16,14 @@ pub mod llm_cli;
 pub mod lmstudio;
 pub mod opencode;
 
-use chrono::{DateTime, TimeZone, Utc};
+use jiff::{
+    civil::{Date, DateTime},
+    tz::Offset,
+    Timestamp,
+};
 use serde_json::Value;
 
-pub fn parse_timestamp_value(v: &Value) -> Option<DateTime<Utc>> {
+pub fn parse_timestamp_value(v: &Value) -> Option<Timestamp> {
     match v {
         Value::String(s) => parse_timestamp_str(s),
         Value::Number(n) => {
@@ -33,23 +37,22 @@ pub fn parse_timestamp_value(v: &Value) -> Option<DateTime<Utc>> {
     }
 }
 
-pub fn parse_timestamp_str(s: &str) -> Option<DateTime<Utc>> {
+pub fn parse_timestamp_str(s: &str) -> Option<Timestamp> {
     let trimmed = s.trim();
     if trimmed.is_empty() {
         return None;
     }
-    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-        return Some(dt.with_timezone(&Utc));
+    if let Some(timestamp) = parse_rfc3339(trimmed) {
+        return Some(timestamp);
     }
-    if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S") {
-        return Some(Utc.from_utc_datetime(&naive));
+    if let Ok(datetime) = DateTime::strptime("%Y-%m-%d %H:%M:%S", trimmed) {
+        return Offset::UTC.to_timestamp(datetime).ok();
     }
-    if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S") {
-        return Some(Utc.from_utc_datetime(&naive));
+    if let Ok(datetime) = DateTime::strptime("%Y-%m-%dT%H:%M:%S", trimmed) {
+        return Offset::UTC.to_timestamp(datetime).ok();
     }
-    if let Ok(date) = chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
-        let naive = date.and_hms_opt(0, 0, 0)?;
-        return Some(Utc.from_utc_datetime(&naive));
+    if let Ok(date) = Date::strptime("%Y-%m-%d", trimmed) {
+        return Offset::UTC.to_timestamp(date.at(0, 0, 0, 0)).ok();
     }
     if let Ok(f) = trimmed.parse::<f64>() {
         return parse_unix_timestamp(f);
@@ -57,16 +60,20 @@ pub fn parse_timestamp_str(s: &str) -> Option<DateTime<Utc>> {
     None
 }
 
-pub fn parse_until_timestamp_str(s: &str) -> Option<DateTime<Utc>> {
-    if let Ok(date) = chrono::NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d") {
-        return date
-            .and_hms_nano_opt(23, 59, 59, 999_999_999)
-            .map(|ndt| ndt.and_utc());
+fn parse_rfc3339(s: &str) -> Option<Timestamp> {
+    s.parse().ok()
+}
+
+pub fn parse_until_timestamp_str(s: &str) -> Option<Timestamp> {
+    if let Ok(date) = Date::strptime("%Y-%m-%d", s.trim()) {
+        return Offset::UTC
+            .to_timestamp(date.at(23, 59, 59, 999_999_999))
+            .ok();
     }
     parse_timestamp_str(s)
 }
 
-pub fn parse_unix_timestamp(val: f64) -> Option<DateTime<Utc>> {
+pub fn parse_unix_timestamp(val: f64) -> Option<Timestamp> {
     if !val.is_finite() || val <= 0.0 {
         return None;
     }
@@ -80,10 +87,10 @@ pub fn parse_unix_timestamp(val: f64) -> Option<DateTime<Utc>> {
         val
     };
     let mut secs = secs_f.trunc() as i64;
-    let mut nanos = (secs_f.fract().abs() * 1e9).round() as u32;
+    let mut nanos = (secs_f.fract().abs() * 1e9).round() as i32;
     if nanos >= 1_000_000_000 {
         secs += 1;
         nanos -= 1_000_000_000;
     }
-    Utc.timestamp_opt(secs, nanos).single()
+    Timestamp::new(secs, nanos).ok()
 }

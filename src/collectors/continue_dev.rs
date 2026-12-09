@@ -1,6 +1,6 @@
 use crate::collectors::common::{self, canonical_provider, walk_files_by_ext};
 use crate::collectors::parse_timestamp_value;
-use crate::model::{deterministic_id, SourceKind, TokenAccuracy, UsageEvent};
+use crate::model::{deterministic_id, format_timestamp, SourceKind, TokenAccuracy, UsageEvent};
 use crate::pricing::estimate_cost_with_provider;
 use crate::tokenizer::count_tokens;
 use anyhow::Result;
@@ -64,7 +64,7 @@ fn parse_dev_data_jsonl(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
             .to_string();
         let explicit_ts = v.get("timestamp").and_then(parse_timestamp_value);
         let timestamp = explicit_ts.unwrap_or(fallback_ts);
-        let ts_key = explicit_ts.map(|t| t.to_rfc3339()).unwrap_or_default();
+        let ts_key = explicit_ts.map(format_timestamp).unwrap_or_default();
 
         let id = deterministic_id(&["continue-dev", fname, &idx.to_string(), &ts_key]);
         let provider = canonical_provider("", &model, "continue-dev");

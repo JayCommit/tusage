@@ -1,5 +1,5 @@
-use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use jiff::{tz::Offset, Timestamp};
+use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,7 +63,8 @@ impl std::str::FromStr for TokenAccuracy {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UsageEvent {
     pub id: String,
-    pub timestamp: DateTime<Utc>,
+    #[serde(serialize_with = "serialize_timestamp")]
+    pub timestamp: Timestamp,
     pub provider: String,
     pub source: String,
     pub source_kind: SourceKind,
@@ -78,6 +79,33 @@ pub struct UsageEvent {
     pub session_id: Option<String>,
     pub project: Option<String>,
     pub title: Option<String>,
+}
+
+pub(crate) fn format_timestamp(timestamp: Timestamp) -> String {
+    let timestamp_with_offset = timestamp.display_with_offset(Offset::UTC);
+    let precision = timestamp_precision(timestamp);
+    format!("{timestamp_with_offset:.precision$}")
+}
+
+fn serialize_timestamp<S: Serializer>(
+    timestamp: &Timestamp,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let precision = timestamp_precision(*timestamp);
+    serializer.collect_str(&format_args!("{timestamp:.precision$}"))
+}
+
+fn timestamp_precision(timestamp: Timestamp) -> usize {
+    let nanos = timestamp.subsec_nanosecond();
+    if nanos == 0 {
+        0
+    } else if nanos % 1_000_000 == 0 {
+        3
+    } else if nanos % 1_000 == 0 {
+        6
+    } else {
+        9
+    }
 }
 
 impl UsageEvent {
@@ -95,8 +123,8 @@ pub struct QueryFilter {
     pub provider: Option<String>,
     pub source: Option<String>,
     pub model: Option<String>,
-    pub since: Option<DateTime<Utc>>,
-    pub until: Option<DateTime<Utc>>,
+    pub since: Option<Timestamp>,
+    pub until: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]

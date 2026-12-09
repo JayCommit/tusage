@@ -1,10 +1,10 @@
 use crate::collectors::common;
 use crate::collectors::parse_timestamp_value;
-use crate::model::{deterministic_id, SourceKind, TokenAccuracy, UsageEvent};
+use crate::model::{deterministic_id, format_timestamp, SourceKind, TokenAccuracy, UsageEvent};
 use crate::pricing::estimate_cost_with_provider;
 use crate::tokenizer::count_tokens;
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde_json::Value;
 use std::fs::File;
 use std::io::Read;
@@ -78,7 +78,10 @@ fn import_zip(path: &Path, format: ExportFormat) -> Result<(String, Vec<UsageEve
         if entry.is_dir() {
             continue;
         }
-        let name = entry.name().to_lowercase();
+        let Ok(name) = entry.name() else {
+            continue;
+        };
+        let name = name.to_lowercase();
         if !name.ends_with(".json") {
             continue;
         }
@@ -135,7 +138,7 @@ fn import_zip(path: &Path, format: ExportFormat) -> Result<(String, Vec<UsageEve
 fn dispatch_json(
     val: &Value,
     format: ExportFormat,
-    fallback_ts: DateTime<Utc>,
+    fallback_ts: Timestamp,
 ) -> Result<(String, Vec<UsageEvent>)> {
     let resolved = match format {
         ExportFormat::Auto => detect_format(val)?,
@@ -199,10 +202,10 @@ fn detect_format(val: &Value) -> Result<ExportFormat> {
 }
 
 pub fn parse_chatgpt(val: &Value) -> Result<Vec<UsageEvent>> {
-    parse_chatgpt_with_fallback(val, Utc::now())
+    parse_chatgpt_with_fallback(val, Timestamp::now())
 }
 
-fn parse_chatgpt_with_fallback(val: &Value, fallback_ts: DateTime<Utc>) -> Result<Vec<UsageEvent>> {
+fn parse_chatgpt_with_fallback(val: &Value, fallback_ts: Timestamp) -> Result<Vec<UsageEvent>> {
     let conversations: Vec<&Value> = if let Some(arr) = val.as_array() {
         arr.iter().collect()
     } else {
@@ -307,13 +310,10 @@ fn parse_chatgpt_with_fallback(val: &Value, fallback_ts: DateTime<Utc>) -> Resul
 }
 
 pub fn parse_claude_web(val: &Value) -> Result<Vec<UsageEvent>> {
-    parse_claude_web_with_fallback(val, Utc::now())
+    parse_claude_web_with_fallback(val, Timestamp::now())
 }
 
-fn parse_claude_web_with_fallback(
-    val: &Value,
-    fallback_ts: DateTime<Utc>,
-) -> Result<Vec<UsageEvent>> {
+fn parse_claude_web_with_fallback(val: &Value, fallback_ts: Timestamp) -> Result<Vec<UsageEvent>> {
     let conversations: Vec<&Value> = if let Some(arr) = val.as_array() {
         arr.iter().collect()
     } else {
@@ -417,7 +417,7 @@ fn parse_claude_web_with_fallback(
     Ok(events)
 }
 
-fn parse_grok_timestamp(ct: &Value) -> Option<DateTime<Utc>> {
+fn parse_grok_timestamp(ct: &Value) -> Option<Timestamp> {
     ct.pointer("/$date/$numberLong")
         .and_then(|n| {
             n.as_str()
@@ -430,10 +430,10 @@ fn parse_grok_timestamp(ct: &Value) -> Option<DateTime<Utc>> {
 }
 
 pub fn parse_grok(val: &Value) -> Result<Vec<UsageEvent>> {
-    parse_grok_with_fallback(val, Utc::now())
+    parse_grok_with_fallback(val, Timestamp::now())
 }
 
-fn parse_grok_with_fallback(val: &Value, fallback_ts: DateTime<Utc>) -> Result<Vec<UsageEvent>> {
+fn parse_grok_with_fallback(val: &Value, fallback_ts: Timestamp) -> Result<Vec<UsageEvent>> {
     let items: Vec<&Value> = if let Some(arr) = val.get("conversations").and_then(|c| c.as_array())
     {
         arr.iter().collect()
@@ -537,12 +537,12 @@ fn parse_grok_with_fallback(val: &Value, fallback_ts: DateTime<Utc>) -> Result<V
 }
 
 pub fn parse_gemini_takeout(val: &Value) -> Result<Vec<UsageEvent>> {
-    parse_gemini_takeout_with_fallback(val, Utc::now())
+    parse_gemini_takeout_with_fallback(val, Timestamp::now())
 }
 
 fn parse_gemini_takeout_with_fallback(
     val: &Value,
-    fallback_ts: DateTime<Utc>,
+    fallback_ts: Timestamp,
 ) -> Result<Vec<UsageEvent>> {
     let entries = match val.as_array() {
         Some(a) => a,
@@ -599,7 +599,7 @@ fn parse_gemini_takeout_with_fallback(
 
         let id = deterministic_id(&[
             "gemini-takeout",
-            &timestamp.to_rfc3339(),
+            &format_timestamp(timestamp),
             &idx.to_string(),
             prompt_text,
         ]);

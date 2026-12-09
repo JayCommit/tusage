@@ -1,9 +1,9 @@
 use crate::collectors::common;
 use crate::collectors::parse_timestamp_value;
-use crate::model::{deterministic_id, SourceKind, TokenAccuracy, UsageEvent};
+use crate::model::{deterministic_id, format_timestamp, SourceKind, TokenAccuracy, UsageEvent};
 use crate::pricing::estimate_cost_with_provider;
 use anyhow::{Context, Result};
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use reqwest::blocking::Client;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -73,7 +73,7 @@ fn sanitize_error_body(body: &str) -> String {
     }
 }
 
-pub fn parse_openai_usage_page(json: &Value, fallback_ts: DateTime<Utc>) -> Vec<UsageEvent> {
+pub fn parse_openai_usage_page(json: &Value, fallback_ts: Timestamp) -> Vec<UsageEvent> {
     let mut events = Vec::new();
     if let Some(buckets) = json.get("data").and_then(|d| d.as_array()) {
         for bucket in buckets {
@@ -116,7 +116,7 @@ pub fn parse_openai_usage_page(json: &Value, fallback_ts: DateTime<Utc>) -> Vec<
 
                     let id = deterministic_id(&[
                         "openai-api-v2",
-                        &start_ts.to_rfc3339(),
+                        &format_timestamp(start_ts),
                         &model,
                         project_id.as_deref().unwrap_or(""),
                     ]);
@@ -151,8 +151,8 @@ pub fn parse_openai_usage_page(json: &Value, fallback_ts: DateTime<Utc>) -> Vec<
 
 pub fn fetch_openai_usage(
     api_key: &str,
-    since: DateTime<Utc>,
-    until: DateTime<Utc>,
+    since: Timestamp,
+    until: Timestamp,
 ) -> Result<Vec<UsageEvent>> {
     let client = Client::builder()
         .timeout(std::time::Duration::from_secs(30))
@@ -168,8 +168,14 @@ pub fn fetch_openai_usage(
             .get("https://api.openai.com/v1/organization/usage/completions")
             .bearer_auth(api_key)
             .query(&[
-                ("start_time", since.timestamp().to_string()),
-                ("end_time", until.timestamp().to_string()),
+                (
+                    "start_time",
+                    since.as_nanosecond().div_euclid(1_000_000_000).to_string(),
+                ),
+                (
+                    "end_time",
+                    until.as_nanosecond().div_euclid(1_000_000_000).to_string(),
+                ),
                 ("bucket_width", "1d".to_string()),
                 ("group_by", "model".to_string()),
                 ("limit", "31".to_string()),
@@ -207,7 +213,7 @@ pub fn fetch_openai_usage(
     Ok(events)
 }
 
-pub fn parse_anthropic_usage_page(json: &Value, fallback_ts: DateTime<Utc>) -> Vec<UsageEvent> {
+pub fn parse_anthropic_usage_page(json: &Value, fallback_ts: Timestamp) -> Vec<UsageEvent> {
     let mut events = Vec::new();
     if let Some(buckets) = json.get("data").and_then(|d| d.as_array()) {
         for bucket in buckets {
@@ -254,7 +260,8 @@ pub fn parse_anthropic_usage_page(json: &Value, fallback_ts: DateTime<Utc>) -> V
                         continue;
                     }
 
-                    let id = deterministic_id(&["anthropic-api", &start_ts.to_rfc3339(), &model]);
+                    let id =
+                        deterministic_id(&["anthropic-api", &format_timestamp(start_ts), &model]);
                     let cost_usd = estimate_cost_with_provider(
                         "claude",
                         &model,
@@ -292,8 +299,8 @@ pub fn parse_anthropic_usage_page(json: &Value, fallback_ts: DateTime<Utc>) -> V
 
 pub fn fetch_anthropic_usage(
     admin_key: &str,
-    since: DateTime<Utc>,
-    until: DateTime<Utc>,
+    since: Timestamp,
+    until: Timestamp,
 ) -> Result<Vec<UsageEvent>> {
     let client = Client::builder()
         .timeout(std::time::Duration::from_secs(30))
@@ -314,8 +321,8 @@ pub fn fetch_anthropic_usage(
             .header("x-api-key", key_hdr.clone())
             .header("anthropic-version", "2023-06-01")
             .query(&[
-                ("starting_at", since.to_rfc3339()),
-                ("ending_at", until.to_rfc3339()),
+                ("starting_at", format_timestamp(since)),
+                ("ending_at", format_timestamp(until)),
                 ("bucket_width", "1d".to_string()),
                 ("group_by[]", "model".to_string()),
             ]);
@@ -366,7 +373,7 @@ pub fn parse_openrouter_activity(json: &Value) -> Vec<UsageEvent> {
         for row in rows {
             let date_str = row.get("date").and_then(|s| s.as_str()).unwrap_or("");
             let timestamp =
-                crate::collectors::parse_timestamp_str(date_str).unwrap_or_else(Utc::now);
+                crate::collectors::parse_timestamp_str(date_str).unwrap_or_else(Timestamp::now);
             let model = row
                 .get("model")
                 .and_then(|s| s.as_str())
@@ -446,8 +453,8 @@ pub fn fetch_openrouter_usage(api_key: &str) -> Result<Vec<UsageEvent>> {
     Ok(parse_openrouter_activity(&json))
 }
 
-pub fn default_api_window(days: i64) -> (DateTime<Utc>, DateTime<Utc>) {
-    let until = Utc::now();
-    let since = until - Duration::days(days.max(1));
+pub fn default_api_window(days: i64) -> (Timestamp, Timestamp) {
+    let until = Timestamp::now();
+    let since = until - SignedDuration::from_hours(days.max(1).checked_mul(24).unwrap());
     (since, until)
 }
