@@ -665,3 +665,53 @@ fn infer_session_id(path: &Path) -> String {
         .unwrap_or("antigravity")
         .to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_gen_metadata_proto, walk_proto_fields};
+
+    #[test]
+    fn walker_decodes_multibyte_varint() {
+        let mut fields = Vec::new();
+        walk_proto_fields(b"\x10\xac\x02", |field, wire, value, bytes| {
+            assert!(bytes.is_empty());
+            fields.push((field, wire, value));
+        });
+        assert_eq!(fields, [(2, 0, 300)]);
+    }
+
+    #[test]
+    fn walker_slices_length_delimited_fields() {
+        let mut fields = Vec::new();
+        walk_proto_fields(b"\x0a\x04alex\x12\x00", |field, wire, value, bytes| {
+            assert_eq!(wire, 2);
+            assert_eq!(value, 0);
+            fields.push((field, bytes.to_vec()));
+        });
+        assert_eq!(fields, [(1, b"alex".to_vec()), (2, Vec::new())]);
+    }
+
+    #[test]
+    fn metadata_decoder_walks_nested_model_and_usage_fields() {
+        // Field 1 contains model (19) and usage (4).
+        let metadata = b"\x0a\x0f\x9a\x01\x06gemini\x22\x04\x10\x64\x18\x1e";
+        let decoded = decode_gen_metadata_proto(metadata).unwrap();
+        assert_eq!(decoded.served_model.as_deref(), Some("gemini"));
+        assert_eq!(decoded.input_tokens, 100);
+        assert_eq!(decoded.total_output_tokens, 30);
+    }
+
+    #[test]
+    fn walker_stops_at_truncated_fields_after_valid_data() {
+        for tail in [b"\x80".as_slice(), b"\x10\x80", b"\x12\x80", b"\x12\x03x"] {
+            let mut payload = b"\x08\x07".to_vec();
+            payload.extend_from_slice(tail);
+            let mut fields = Vec::new();
+            walk_proto_fields(&payload, |field, wire, value, _| {
+                fields.push((field, wire, value))
+            });
+            assert_eq!(fields, [(1, 0, 7)]);
+        }
+        assert!(decode_gen_metadata_proto(b"\x0a\x03\x22\x01").is_none());
+    }
+}

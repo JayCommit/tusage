@@ -299,6 +299,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn inclusive_counts_exclude_cached_and_reasoning_tokens() {
+        assert_eq!(split_inclusive_tokens(120, 50, 40, 30, 20), (50, 30));
+    }
+
+    #[test]
+    fn inclusive_counts_saturate_when_components_exceed_totals() {
+        assert_eq!(split_inclusive_tokens(10, 50, 8, 5, 20), (0, 30));
+        assert_eq!(split_inclusive_tokens(120, 10, 40, 30, 20), (50, 0));
+        assert_eq!(split_inclusive_tokens(10, 0, u64::MAX, 1, 0), (0, 0));
+    }
+
+    #[test]
+    fn claude_match_takes_precedence_over_openai_match() {
+        assert_eq!(
+            canonical_provider(" Anthropic ", "gpt-4o", "cursor"),
+            "claude"
+        );
+        assert_eq!(
+            canonical_provider(" OpenAI ", "claude-sonnet-4", "cursor"),
+            "claude"
+        );
+    }
+
+    #[test]
+    fn empty_provider_hint_uses_fallback_for_unknown_models() {
+        assert_eq!(canonical_provider(" ", "custom-model", "cursor"), "cursor");
+        assert_eq!(canonical_provider("", "gemini-2.5-pro", "cursor"), "gemini");
+    }
+
+    #[test]
     fn skip_counts_reset_and_cap_examples_per_thread() {
         let path = Path::new("usage.jsonl");
         note_skipped_file(path, &"permission denied");
