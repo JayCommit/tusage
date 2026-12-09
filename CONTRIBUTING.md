@@ -4,7 +4,7 @@ Thank you for your interest in contributing to tusage!
 
 ## Prerequisites
 
-- [Rust](https://rustup.rs) (latest stable toolchain, with `rustfmt` and `clippy`)
+- [Rust](https://rustup.rs) 1.89 or newer (the `rust-version` in `Cargo.toml`), with `rustfmt` and `clippy`
 - A C compiler (`cc` / `build-essential` on Linux, Xcode Command Line Tools on macOS, or MSVC/MinGW on Windows) for compiling the bundled SQLite crate
 
 ## Local Development Workflow
@@ -22,6 +22,10 @@ To build an optimized release binary:
 ```bash
 cargo build --release
 ```
+
+## Updating the README screenshot
+
+`docs/screenshot.png` is generated from made-up logs, never from real usage. Run `scripts/screenshot/make.sh` to rebuild it after changing the terminal report. It needs `python3` with Pillow and the DejaVu Sans Mono font.
 
 ## Adding or Updating a Collector
 

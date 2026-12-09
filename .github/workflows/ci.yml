@@ -59,6 +59,17 @@ jobs:
       - name: Test
         run: cargo test
 
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust 1.89
+        run: rustup toolchain install 1.89.0 --profile minimal
+
+      - name: Build with the minimum supported Rust version
+        run: cargo +1.89.0 build --locked
+
   audit:
     runs-on: ubuntu-latest
     steps:

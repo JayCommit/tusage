@@ -2,6 +2,7 @@
 name = "tusage"
 version = "0.0.1"
 edition = "2021"
+rust-version = "1.89"
 description = "Cross-platform Rust CLI to aggregate all your AI token usage across Claude, ChatGPT, Grok, Gemini, Cursor, and more."
 license = "MIT"
 repository = "https://github.com/JayCommit/tusage"
