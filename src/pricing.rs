@@ -328,6 +328,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn token_mix_uses_input_output_and_cache_rates() {
+        let price = lookup_pricing("claude-sonnet-4").unwrap();
+        assert_eq!(
+            compute_cost(price, 100_000, 20_000, 200_000, 40_000, 0),
+            0.81
+        );
+
+        let estimate = estimate_cost_with_provider(
+            "claude",
+            "claude-sonnet-4",
+            100_000,
+            20_000,
+            200_000,
+            40_000,
+            0,
+        )
+        .unwrap();
+        assert_eq!(estimate.usd, 0.81);
+        assert!(!estimate.fallback);
+    }
+
+    #[test]
+    fn local_usage_is_free_even_for_a_priced_model() {
+        let estimate =
+            estimate_cost_with_provider("local", "gpt-4o", 1000, 200, 300, 400, 100).unwrap();
+        assert_eq!(estimate.usd, 0.0);
+        assert!(!estimate.fallback);
+    }
+
+    #[test]
+    fn reasoning_tokens_are_billed_at_the_output_rate() {
+        let estimate =
+            estimate_cost_with_provider("claude", "claude-sonnet-4", 0, 1000, 0, 0, 2000).unwrap();
+        assert_eq!(estimate.usd, 0.045);
+    }
+
+    #[test]
     fn normalizes_model_aliases_and_preserves_mid_name_ids() {
         for (raw, expected) in [
             (
