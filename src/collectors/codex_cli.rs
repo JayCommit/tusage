@@ -1,4 +1,7 @@
-use crate::collectors::common::{canonical_provider, split_inclusive_tokens, walk_files_by_ext};
+use crate::collectors::common::{
+    canonical_provider, note_skipped_file, read_jsonl_line, split_inclusive_tokens,
+    walk_files_by_ext,
+};
 use crate::collectors::parse_timestamp_value;
 use crate::model::{deterministic_id, SourceKind, TokenAccuracy, UsageEvent};
 use crate::pricing::estimate_cost_with_provider;
@@ -63,7 +66,9 @@ impl TokenTuple {
 pub fn collect_path(path: &Path) -> Result<Vec<UsageEvent>> {
     let mut events = Vec::new();
     for file in walk_files_by_ext(path, &["jsonl"], 8) {
-        let _ = parse_jsonl_file(&file, &mut events);
+        if let Err(err) = parse_jsonl_file(&file, &mut events) {
+            note_skipped_file(&file, &err);
+        }
     }
     Ok(events)
 }
@@ -86,13 +91,8 @@ pub fn parse_jsonl_file(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
     let mut turn_seq: usize = 0;
 
     for (line_idx, line_res) in reader.lines().enumerate() {
-        let line = match line_res {
-            Ok(l) if !l.trim().is_empty() => l,
-            _ => continue,
-        };
-        let v: Value = match serde_json::from_str(&line) {
-            Ok(v) => v,
-            Err(_) => continue,
+        let Some(v) = read_jsonl_line(path, line_idx + 1, line_res)? else {
+            continue;
         };
 
         let ev_type = v.get("type").and_then(|s| s.as_str()).unwrap_or("");
@@ -218,7 +218,7 @@ pub fn parse_jsonl_file(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
             &line_idx.to_string(),
         ]);
 
-        let cost_usd = estimate_cost_with_provider(
+        let cost = estimate_cost_with_provider(
             &provider,
             &current_model,
             uncached_input,
@@ -240,7 +240,8 @@ pub fn parse_jsonl_file(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
             cache_read_tokens: delta.cache_read,
             cache_write_tokens: delta.cache_write,
             reasoning_tokens: delta.reasoning,
-            cost_usd,
+            cost_usd: cost.map(|cost| cost.usd),
+            cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
             accuracy: TokenAccuracy::Exact,
             session_id: session_id.clone(),
             project: project.clone(),

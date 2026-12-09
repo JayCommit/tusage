@@ -41,3 +41,18 @@ pub fn format_usd(cost: f64) -> String {
     let prefix = if neg { "-$" } else { "$" };
     format!("{prefix}{}.{frac:02}", format_tokens(whole))
 }
+
+fn format_cost(row: &crate::model::AggregateRow) -> String {
+    let mut cost = format_usd(row.cost_usd);
+    if row.fallback_cost_usd > 0.0 {
+        cost.push('*');
+    }
+    cost
+}
+
+fn fallback_note(cost: f64) -> String {
+    format!(
+        "* includes {} priced at a provider default rate because the model isn't in the price table",
+        format_usd(cost)
+    )
+}

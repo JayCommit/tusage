@@ -1,5 +1,5 @@
 use crate::model::AggregateRow;
-use crate::report::{format_compact, format_tokens, format_usd};
+use crate::report::{fallback_note, format_compact, format_cost, format_tokens};
 use anyhow::Result;
 use jiff::Timestamp;
 use std::path::Path;
@@ -225,6 +225,7 @@ pub fn export_html(
         <tbody id="model-tbody"></tbody>
       </table>
     </div>
+    {cost_note}
   </section>
 </div>
 
@@ -237,6 +238,7 @@ const COLORS = ['#60a5fa', '#34d399', '#a78bfa', '#f472b6', '#fbbf24', '#38bdf8'
 
 function fmt(n) {{ return Number(n).toLocaleString(); }}
 function fmtUsd(n) {{ return '$' + Number(n).toLocaleString(undefined, {{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}); }}
+function fmtCost(row) {{ return fmtUsd(row.cost_usd) + (row.fallback_cost_usd > 0 ? '*' : ''); }}
 function compact(n) {{
   if (n >= 1e9) return (n/1e9).toFixed(2) + 'B';
   if (n >= 1e6) return (n/1e6).toFixed(2) + 'M';
@@ -255,7 +257,7 @@ function renderBars(elId, rows) {{
     <div class="bar-row">
       <div class="bar-meta">
         <span><strong>${{esc(r.key)}}</strong></span>
-        <span>${{compact(r.total_tokens)}} &bull; ${{fmtUsd(r.cost_usd)}}</span>
+        <span>${{compact(r.total_tokens)}} &bull; ${{fmtCost(r)}}</span>
       </div>
       <div class="bar-track">
         <div class="bar-fill" style="width:${{Math.max(2, (r.total_tokens/max)*100)}}%; background:${{COLORS[i % COLORS.length]}};"></div>
@@ -271,7 +273,7 @@ function renderTimeline() {{
   el.innerHTML = MONTHS.map(m => {{
     const pct = Math.max(4, Math.round((m.total_tokens / max) * 100));
     return `
-      <div class="t-col" title="${{esc(m.key)}}: ${{fmt(m.total_tokens)}} tokens (${{fmtUsd(m.cost_usd)}})">
+      <div class="t-col" title="${{esc(m.key)}}: ${{fmt(m.total_tokens)}} tokens (${{fmtCost(m)}})">
         <div class="t-val">${{compact(m.total_tokens)}}</div>
         <div class="t-bar" style="height:${{pct}}%"></div>
         <div class="t-lbl">${{esc(m.key)}}</div>
@@ -298,7 +300,7 @@ function renderModels(filter) {{
         <td class="num">${{compact(cache)}}</td>
         <td class="num"><strong>${{fmt(r.total_tokens)}}</strong></td>
         <td>${{badge}}</td>
-        <td class="num">${{fmtUsd(r.cost_usd)}}</td>
+        <td class="num">${{fmtCost(r)}}</td>
       </tr>
     `;
   }}).join('');
@@ -316,7 +318,15 @@ document.getElementById('model-filter').addEventListener('input', e => renderMod
         generated_at = generated_at,
         total_compact = format_compact(totals.total_tokens),
         total_exact_num = format_tokens(totals.total_tokens),
-        total_cost = format_usd(totals.cost_usd),
+        total_cost = format_cost(totals),
+        cost_note = if totals.fallback_cost_usd > 0.0 {
+            format!(
+                "<p class=\"sub\">{}</p>",
+                fallback_note(totals.fallback_cost_usd)
+            )
+        } else {
+            String::new()
+        },
         total_events = format_tokens(totals.events),
         exact_pct = exact_pct,
         exact_compact = format_compact(totals.exact_tokens),

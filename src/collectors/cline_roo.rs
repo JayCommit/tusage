@@ -1,7 +1,7 @@
-use crate::collectors::common::{self, canonical_provider};
+use crate::collectors::common::{self, canonical_provider, note_skipped_file, parse_json_line};
 use crate::collectors::parse_timestamp_value;
 use crate::model::{deterministic_id, format_timestamp, SourceKind, TokenAccuracy, UsageEvent};
-use crate::pricing::estimate_cost_usd;
+use crate::pricing::{estimate_cost_with_provider, CostEstimate};
 use anyhow::Result;
 use serde_json::Value;
 use std::path::Path;
@@ -19,7 +19,9 @@ pub fn collect_path(path: &Path, source_label: &str) -> Result<Vec<UsageEvent>> 
         {
             let p = entry.path();
             if p.is_file() && p.file_name().and_then(|s| s.to_str()) == Some("ui_messages.json") {
-                let _ = parse_ui_messages_file(p, source_label, &mut events);
+                if let Err(err) = parse_ui_messages_file(p, source_label, &mut events) {
+                    note_skipped_file(p, &err);
+                }
             }
         }
     }
@@ -52,7 +54,7 @@ pub fn parse_ui_messages_file(
         let Some(text) = msg.get("text").and_then(|s| s.as_str()) else {
             continue;
         };
-        let Ok(payload) = serde_json::from_str::<Value>(text) else {
+        let Some(payload) = parse_json_line(path, text) else {
             continue;
         };
 
@@ -92,14 +94,25 @@ pub fn parse_ui_messages_file(
         let explicit_ts = msg.get("ts").and_then(parse_timestamp_value);
         let timestamp = explicit_ts.unwrap_or(fallback_ts);
 
-        let cost_usd = payload
+        let provider = canonical_provider("", &model, source_label);
+        let cost = payload
             .get("cost")
             .and_then(|x| x.as_f64())
-            .or_else(|| estimate_cost_usd(&model, input, output, cache_read, cache_write, 0));
+            .map(CostEstimate::reported)
+            .or_else(|| {
+                estimate_cost_with_provider(
+                    &provider,
+                    &model,
+                    input,
+                    output,
+                    cache_read,
+                    cache_write,
+                    0,
+                )
+            });
 
         let ts_key = explicit_ts.map(format_timestamp).unwrap_or_default();
         let id = deterministic_id(&[source_label, &task_id, &idx.to_string(), &ts_key]);
-        let provider = canonical_provider("", &model, source_label);
 
         out.push(UsageEvent {
             id,
@@ -113,7 +126,8 @@ pub fn parse_ui_messages_file(
             cache_read_tokens: cache_read,
             cache_write_tokens: cache_write,
             reasoning_tokens: 0,
-            cost_usd,
+            cost_usd: cost.map(|cost| cost.usd),
+            cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
             accuracy: TokenAccuracy::Exact,
             session_id: Some(task_id.clone()),
             project: None,

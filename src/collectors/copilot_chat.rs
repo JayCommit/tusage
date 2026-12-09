@@ -1,7 +1,9 @@
-use crate::collectors::common::{canonical_provider, extract_json_text};
+use crate::collectors::common::{
+    canonical_provider, extract_json_text, note_skipped_file, read_jsonl_line,
+};
 use crate::collectors::parse_timestamp_value;
 use crate::model::{deterministic_id, SourceKind, TokenAccuracy, UsageEvent};
-use crate::pricing::estimate_cost_usd;
+use crate::pricing::estimate_cost_with_provider;
 use crate::tokenizer::count_tokens;
 use anyhow::Result;
 use jiff::Timestamp;
@@ -42,7 +44,9 @@ pub fn collect_path(path: &Path) -> Result<Vec<UsageEvent>> {
                 || parent_name == "emptyWindowChatSessions"
                 || parent_name == "chatEditingSessions"
             {
-                let _ = dispatch_file(p, &mut events);
+                if let Err(err) = dispatch_file(p, &mut events) {
+                    note_skipped_file(p, &err);
+                }
             }
         }
     }
@@ -126,6 +130,7 @@ fn push_copilot_request(
 
     let provider = canonical_provider("copilot", &model, "copilot");
 
+    let cost = estimate_cost_with_provider(&provider, &model, input, output, 0, 0, 0);
     out.push(UsageEvent {
         id,
         timestamp,
@@ -138,7 +143,8 @@ fn push_copilot_request(
         cache_read_tokens: 0,
         cache_write_tokens: 0,
         reasoning_tokens: 0,
-        cost_usd: estimate_cost_usd(&model, input, output, 0, 0, 0),
+        cost_usd: cost.map(|cost| cost.usd),
+        cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
         accuracy,
         session_id: session_id.clone(),
         project: None,
@@ -192,14 +198,9 @@ pub fn parse_chat_session_jsonl(path: &Path, out: &mut Vec<UsageEvent>) -> Resul
 
     let mut req_idx = 0usize;
 
-    for line_res in reader.lines() {
-        let line = match line_res {
-            Ok(l) if !l.trim().is_empty() => l,
-            _ => continue,
-        };
-        let v: Value = match serde_json::from_str(&line) {
-            Ok(v) => v,
-            Err(_) => continue,
+    for (idx, line_res) in reader.lines().enumerate() {
+        let Some(v) = read_jsonl_line(path, idx + 1, line_res)? else {
+            continue;
         };
 
         let root = v.get("v").unwrap_or(&v);

@@ -1,5 +1,6 @@
 use crate::collectors::common::{
-    canonical_provider, extract_json_text, open_sqlite_ro, sqlite_table_exists, walk_files_by_ext,
+    canonical_provider, extract_json_text, note_skipped_file, open_sqlite_ro, read_jsonl_line,
+    sqlite_table_exists, walk_files_by_ext,
 };
 use crate::collectors::parse_timestamp_value;
 use crate::model::{deterministic_id, format_timestamp, SourceKind, TokenAccuracy, UsageEvent};
@@ -17,7 +18,9 @@ pub fn collect_path(path: &Path) -> Result<Vec<UsageEvent>> {
     let mut events = Vec::new();
 
     for db_file in walk_files_by_ext(path, &["db", "sqlite"], 4) {
-        let _ = parse_conversation_db(&db_file, &mut events);
+        if let Err(err) = parse_conversation_db(&db_file, &mut events) {
+            note_skipped_file(&db_file, &err);
+        }
     }
 
     for file in walk_files_by_ext(path, &["jsonl", "json"], 8) {
@@ -45,9 +48,13 @@ pub fn collect_path(path: &Path) -> Result<Vec<UsageEvent>> {
             .unwrap_or("")
             .to_lowercase();
         if ext == "jsonl" {
-            let _ = parse_antigravity_jsonl(&file, &mut events);
+            if let Err(err) = parse_antigravity_jsonl(&file, &mut events) {
+                note_skipped_file(&file, &err);
+            }
         } else if ext == "json" {
-            let _ = parse_antigravity_json(&file, &mut events);
+            if let Err(err) = parse_antigravity_json(&file, &mut events) {
+                note_skipped_file(&file, &err);
+            }
         }
     }
 
@@ -115,7 +122,8 @@ pub fn parse_conversation_db(path: &Path, out: &mut Vec<UsageEvent>) -> Result<(
 
     let mut last_model = "gemini-2.5-pro".to_string();
 
-    for row_res in rows.flatten() {
+    for row_res in rows {
+        let row_res = row_res?;
         let (idx, blob_opt) = row_res;
         let Some(blob) = blob_opt else {
             continue;
@@ -166,7 +174,7 @@ pub fn parse_conversation_db(path: &Path, out: &mut Vec<UsageEvent>) -> Result<(
         };
 
         let provider = canonical_provider("", &model, "gemini");
-        let cost_usd = estimate_cost_with_provider(
+        let cost = estimate_cost_with_provider(
             &provider,
             &model,
             uncached_in,
@@ -189,7 +197,8 @@ pub fn parse_conversation_db(path: &Path, out: &mut Vec<UsageEvent>) -> Result<(
             cache_read_tokens: cached,
             cache_write_tokens: cache_write,
             reasoning_tokens: thinking,
-            cost_usd,
+            cost_usd: cost.map(|cost| cost.usd),
+            cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
             accuracy: TokenAccuracy::Exact,
             session_id: Some(conv_id.clone()),
             project: None,
@@ -404,11 +413,7 @@ fn parse_antigravity_jsonl(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()>
         .unwrap_or_else(Timestamp::now);
 
     for (idx, line_res) in reader.lines().enumerate() {
-        let line = match line_res {
-            Ok(l) if !l.trim().is_empty() => l,
-            _ => continue,
-        };
-        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+        let Some(v) = read_jsonl_line(path, idx + 1, line_res)? else {
             continue;
         };
 
@@ -473,6 +478,15 @@ fn parse_antigravity_jsonl(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()>
                     &idx.to_string(),
                     &ts_key,
                 ]);
+                let cost = estimate_cost_with_provider(
+                    &provider,
+                    &model,
+                    uncached_in,
+                    output,
+                    cached,
+                    0,
+                    thoughts,
+                );
                 out.push(UsageEvent {
                     id,
                     timestamp: ts,
@@ -485,15 +499,8 @@ fn parse_antigravity_jsonl(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()>
                     cache_read_tokens: cached,
                     cache_write_tokens: 0,
                     reasoning_tokens: thoughts,
-                    cost_usd: estimate_cost_with_provider(
-                        &provider,
-                        &model,
-                        uncached_in,
-                        output,
-                        cached,
-                        0,
-                        thoughts,
-                    ),
+                    cost_usd: cost.map(|cost| cost.usd),
+                    cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
                     accuracy: TokenAccuracy::Exact,
                     session_id: Some(session_id.clone()),
                     project: None,
@@ -533,6 +540,7 @@ fn parse_antigravity_jsonl(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()>
             file_tag,
             &idx.to_string(),
         ]);
+        let cost = estimate_cost_with_provider(&provider, &model, input, output, 0, 0, 0);
         out.push(UsageEvent {
             id,
             timestamp: ts,
@@ -545,7 +553,8 @@ fn parse_antigravity_jsonl(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()>
             cache_read_tokens: 0,
             cache_write_tokens: 0,
             reasoning_tokens: 0,
-            cost_usd: estimate_cost_with_provider(&provider, &model, input, output, 0, 0, 0),
+            cost_usd: cost.map(|cost| cost.usd),
+            cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
             accuracy: TokenAccuracy::Estimated,
             session_id: Some(session_id.clone()),
             project: None,
@@ -613,6 +622,7 @@ fn parse_antigravity_json(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> 
             file_tag,
             &idx.to_string(),
         ]);
+        let cost = estimate_cost_with_provider(&provider, &model, input, output, 0, 0, 0);
         out.push(UsageEvent {
             id,
             timestamp: ts,
@@ -625,7 +635,8 @@ fn parse_antigravity_json(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> 
             cache_read_tokens: 0,
             cache_write_tokens: 0,
             reasoning_tokens: 0,
-            cost_usd: estimate_cost_with_provider(&provider, &model, input, output, 0, 0, 0),
+            cost_usd: cost.map(|cost| cost.usd),
+            cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
             accuracy: TokenAccuracy::Estimated,
             session_id: Some(session_id.clone()),
             project: None,

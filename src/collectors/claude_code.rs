@@ -1,8 +1,8 @@
+use crate::collectors::common::{note_skipped_file, read_jsonl_line};
 use crate::collectors::{common, parse_timestamp_value};
 use crate::model::{deterministic_id, SourceKind, TokenAccuracy, UsageEvent};
-use crate::pricing::estimate_cost_with_provider;
+use crate::pricing::{estimate_cost_with_provider, CostEstimate};
 use anyhow::Result;
-use serde_json::Value;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -14,7 +14,9 @@ pub fn collect_path(path: &Path) -> Result<Vec<UsageEvent>> {
         parse_jsonl_file(path, &mut events)?;
     } else if path.is_dir() {
         for p in common::walk_files_by_ext(path, &["jsonl"], 8) {
-            let _ = parse_jsonl_file(&p, &mut events);
+            if let Err(err) = parse_jsonl_file(&p, &mut events) {
+                note_skipped_file(&p, &err);
+            }
         }
     }
     Ok(events)
@@ -28,13 +30,8 @@ pub fn parse_jsonl_file(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
     let mut by_key: HashMap<String, UsageEvent> = HashMap::new();
 
     for (line_idx, line_res) in reader.lines().enumerate() {
-        let line = match line_res {
-            Ok(l) if !l.trim().is_empty() => l,
-            _ => continue,
-        };
-        let v: Value = match serde_json::from_str(&line) {
-            Ok(v) => v,
-            Err(_) => continue,
+        let Some(v) = read_jsonl_line(path, line_idx + 1, line_res)? else {
+            continue;
         };
 
         let message = match v.get("message") {
@@ -102,9 +99,21 @@ pub fn parse_jsonl_file(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
         };
 
         let id = deterministic_id(&[&dedup_key]);
-        let cost_usd = v.get("costUSD").and_then(|x| x.as_f64()).or_else(|| {
-            estimate_cost_with_provider("claude", &model, input, output, cache_read, cache_write, 0)
-        });
+        let cost = v
+            .get("costUSD")
+            .and_then(|x| x.as_f64())
+            .map(CostEstimate::reported)
+            .or_else(|| {
+                estimate_cost_with_provider(
+                    "claude",
+                    &model,
+                    input,
+                    output,
+                    cache_read,
+                    cache_write,
+                    0,
+                )
+            });
 
         let ev = UsageEvent {
             id,
@@ -118,7 +127,8 @@ pub fn parse_jsonl_file(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
             cache_read_tokens: cache_read,
             cache_write_tokens: cache_write,
             reasoning_tokens: 0,
-            cost_usd,
+            cost_usd: cost.map(|cost| cost.usd),
+            cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
             accuracy: TokenAccuracy::Exact,
             session_id,
             project,

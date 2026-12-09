@@ -1,3 +1,4 @@
+use crate::collectors::common::note_skipped_file;
 use crate::collectors::cursor;
 use crate::collectors::exports::{self, ExportFormat};
 use crate::model::UsageEvent;
@@ -81,7 +82,9 @@ pub fn find_candidate_exports(dir: &Path) -> Vec<CandidateExport> {
 
 pub fn collect_candidate(cand: &CandidateExport) -> Option<(String, Vec<UsageEvent>)> {
     if cand.hint == "cursor-csv" {
-        let evs = cursor::collect_path(&cand.path).ok()?;
+        let evs = cursor::collect_path(&cand.path)
+            .inspect_err(|err| note_skipped_file(&cand.path, err))
+            .ok()?;
         if evs.is_empty() {
             return None;
         }

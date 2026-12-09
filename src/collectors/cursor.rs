@@ -1,9 +1,10 @@
 use crate::collectors::common::{
-    extract_json_text, open_sqlite_ro, sqlite_table_exists, sqlite_val_to_string,
+    extract_json_text, note_malformed_line, note_skipped_file, open_sqlite_ro, parse_json_line,
+    read_jsonl_line, sqlite_table_exists, sqlite_val_to_string,
 };
 use crate::collectors::{parse_timestamp_str, parse_timestamp_value};
 use crate::model::{deterministic_id, SourceKind, TokenAccuracy, UsageEvent};
-use crate::pricing::estimate_cost_with_provider;
+use crate::pricing::{estimate_cost_with_provider, CostEstimate};
 use crate::tokenizer::count_tokens;
 use anyhow::Result;
 use jiff::Timestamp;
@@ -29,11 +30,17 @@ pub fn collect_path(path: &Path) -> Result<Vec<UsageEvent>> {
         if ext == "csv" {
             parse_cursor_csv(path, &mut events)?;
         } else if ext == "jsonl" {
-            let _ = parse_agent_transcript_jsonl(path, &mut events);
+            if let Err(err) = parse_agent_transcript_jsonl(path, &mut events) {
+                note_skipped_file(path, &err);
+            }
         } else if name == "store.db" {
-            let _ = parse_chat_store_db(path, &mut events);
+            if let Err(err) = parse_chat_store_db(path, &mut events) {
+                note_skipped_file(path, &err);
+            }
         } else {
-            let _ = parse_state_vscdb(path, &mut events);
+            if let Err(err) = parse_state_vscdb(path, &mut events) {
+                note_skipped_file(path, &err);
+            }
         }
     } else if path.is_dir() {
         for entry in WalkDir::new(path)
@@ -61,13 +68,21 @@ pub fn collect_path(path: &Path) -> Result<Vec<UsageEvent>> {
                 .to_lowercase();
 
             if name == "state.vscdb" {
-                let _ = parse_state_vscdb(p, &mut events);
+                if let Err(err) = parse_state_vscdb(p, &mut events) {
+                    note_skipped_file(p, &err);
+                }
             } else if name == "store.db" {
-                let _ = parse_chat_store_db(p, &mut events);
+                if let Err(err) = parse_chat_store_db(p, &mut events) {
+                    note_skipped_file(p, &err);
+                }
             } else if ext == "jsonl" && p.to_string_lossy().contains("agent-transcripts") {
-                let _ = parse_agent_transcript_jsonl(p, &mut events);
+                if let Err(err) = parse_agent_transcript_jsonl(p, &mut events) {
+                    note_skipped_file(p, &err);
+                }
             } else if ext == "csv" && (name.contains("cursor") || name.contains("usage")) {
-                let _ = parse_cursor_csv(p, &mut events);
+                if let Err(err) = parse_cursor_csv(p, &mut events) {
+                    note_skipped_file(p, &err);
+                }
             }
         }
     }
@@ -75,7 +90,7 @@ pub fn collect_path(path: &Path) -> Result<Vec<UsageEvent>> {
 }
 
 pub fn parse_cursor_csv(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
-    let mut rdr = csv::ReaderBuilder::new().flexible(true).from_path(path)?;
+    let mut rdr = csv::Reader::from_path(path)?;
 
     let headers: Vec<String> = rdr
         .headers()?
@@ -127,7 +142,13 @@ pub fn parse_cursor_csv(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
     for (row_idx, result) in rdr.records().enumerate() {
         let rec = match result {
             Ok(r) => r,
-            Err(_) => continue,
+            Err(err) => {
+                if err.is_io_error() {
+                    return Err(err.into());
+                }
+                note_malformed_line(path, &err);
+                continue;
+            }
         };
 
         let date_str = idx_date.and_then(|i| rec.get(i)).unwrap_or("");
@@ -166,11 +187,12 @@ pub fn parse_cursor_csv(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
             continue;
         }
 
-        let cost_usd = idx_cost
+        let cost = idx_cost
             .and_then(|i| rec.get(i))
             .map(|s| s.trim().trim_start_matches('$').replace(',', ""))
             .and_then(|s| s.parse::<f64>().ok())
             .filter(|c| c.is_finite())
+            .map(CostEstimate::reported)
             .or_else(|| {
                 estimate_cost_with_provider(
                     "cursor",
@@ -206,7 +228,8 @@ pub fn parse_cursor_csv(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
             cache_read_tokens: cache_read,
             cache_write_tokens: cache_write,
             reasoning_tokens: 0,
-            cost_usd,
+            cost_usd: cost.map(|cost| cost.usd),
+            cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
             accuracy: TokenAccuracy::Exact,
             session_id: None,
             project: None,
@@ -222,166 +245,163 @@ pub fn parse_state_vscdb(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
     let before = out.len();
 
     if sqlite_table_exists(&conn, "cursorDiskKV") {
-        if let Ok(mut stmt) =
-            conn.prepare("SELECT key, value FROM cursorDiskKV WHERE key LIKE 'bubbleId:%'")
-        {
-            if let Ok(rows) = stmt.query_map([], |row| {
-                let key: String = row.get(0)?;
-                let val_str = row.get_ref(1).ok().and_then(sqlite_val_to_string);
-                Ok((key, val_str))
-            }) {
-                for row_res in rows.flatten() {
-                    let (key, val_opt) = row_res;
-                    let val_str = match val_opt {
-                        Some(s) if !s.trim().is_empty() => s,
-                        _ => continue,
-                    };
-                    let v: Value = match serde_json::from_str(&val_str) {
-                        Ok(v) => v,
-                        Err(_) => continue,
-                    };
+        let mut stmt =
+            conn.prepare("SELECT key, value FROM cursorDiskKV WHERE key LIKE 'bubbleId:%'")?;
+        let rows = stmt.query_map([], |row| {
+            let key: String = row.get(0)?;
+            let val_str = sqlite_val_to_string(row.get_ref(1)?);
+            Ok((key, val_str))
+        })?;
+        for row_res in rows {
+            let row_res = row_res?;
+            let (key, val_opt) = row_res;
+            let val_str = match val_opt {
+                Some(s) if !s.trim().is_empty() => s,
+                _ => continue,
+            };
+            let Some(v) = parse_json_line(path, &val_str) else {
+                continue;
+            };
 
-                    let model = v
-                        .pointer("/modelInfo/modelName")
-                        .or_else(|| v.get("modelName"))
-                        .or_else(|| v.get("model"))
-                        .and_then(|s| s.as_str())
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or("cursor-composer")
-                        .to_string();
+            let model = v
+                .pointer("/modelInfo/modelName")
+                .or_else(|| v.get("modelName"))
+                .or_else(|| v.get("model"))
+                .and_then(|s| s.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("cursor-composer")
+                .to_string();
 
-                    let timestamp = v
-                        .get("createdAt")
-                        .or_else(|| v.get("timestamp"))
-                        .or_else(|| v.pointer("/timingInfo/clientStartTime"))
-                        .and_then(parse_timestamp_value)
-                        .unwrap_or_else(Timestamp::now);
+            let timestamp = v
+                .get("createdAt")
+                .or_else(|| v.get("timestamp"))
+                .or_else(|| v.pointer("/timingInfo/clientStartTime"))
+                .and_then(parse_timestamp_value)
+                .unwrap_or_else(Timestamp::now);
 
-                    let mut input = v
-                        .pointer("/tokenCount/inputTokens")
-                        .and_then(|x| x.as_u64())
-                        .unwrap_or(0);
-                    let mut output = v
-                        .pointer("/tokenCount/outputTokens")
-                        .and_then(|x| x.as_u64())
-                        .unwrap_or(0);
+            let mut input = v
+                .pointer("/tokenCount/inputTokens")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0);
+            let mut output = v
+                .pointer("/tokenCount/outputTokens")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0);
 
-                    let mut accuracy = TokenAccuracy::Exact;
-                    if input == 0 && output == 0 {
-                        let text = v
-                            .get("text")
-                            .or_else(|| v.get("rawText"))
-                            .map(extract_json_text)
-                            .unwrap_or_default();
-                        if text.trim().is_empty() {
-                            continue;
-                        }
-                        let est = count_tokens(&text, Some(&model));
-                        let bubble_type = v.get("type").and_then(|x| x.as_i64()).unwrap_or(2);
-                        if bubble_type == 1 {
-                            input = est;
-                        } else {
-                            output = est;
-                        }
-                        accuracy = TokenAccuracy::Estimated;
-                    }
-
-                    let parts: Vec<&str> = key.split(':').collect();
-                    let session_id = parts.get(1).map(|s| s.to_string());
-                    let id = deterministic_id(&["cursor-local", &key]);
-                    let cost_usd =
-                        estimate_cost_with_provider("cursor", &model, input, output, 0, 0, 0);
-
-                    out.push(UsageEvent {
-                        id,
-                        timestamp,
-                        provider: "cursor".to_string(),
-                        source: "cursor-local".to_string(),
-                        source_kind: SourceKind::LocalLog,
-                        model,
-                        input_tokens: input,
-                        output_tokens: output,
-                        cache_read_tokens: 0,
-                        cache_write_tokens: 0,
-                        reasoning_tokens: 0,
-                        cost_usd,
-                        accuracy,
-                        session_id,
-                        project: None,
-                        title: None,
-                    });
+            let mut accuracy = TokenAccuracy::Exact;
+            if input == 0 && output == 0 {
+                let text = v
+                    .get("text")
+                    .or_else(|| v.get("rawText"))
+                    .map(extract_json_text)
+                    .unwrap_or_default();
+                if text.trim().is_empty() {
+                    continue;
                 }
+                let est = count_tokens(&text, Some(&model));
+                let bubble_type = v.get("type").and_then(|x| x.as_i64()).unwrap_or(2);
+                if bubble_type == 1 {
+                    input = est;
+                } else {
+                    output = est;
+                }
+                accuracy = TokenAccuracy::Estimated;
             }
+
+            let parts: Vec<&str> = key.split(':').collect();
+            let session_id = parts.get(1).map(|s| s.to_string());
+            let id = deterministic_id(&["cursor-local", &key]);
+            let cost = estimate_cost_with_provider("cursor", &model, input, output, 0, 0, 0);
+
+            out.push(UsageEvent {
+                id,
+                timestamp,
+                provider: "cursor".to_string(),
+                source: "cursor-local".to_string(),
+                source_kind: SourceKind::LocalLog,
+                model,
+                input_tokens: input,
+                output_tokens: output,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                cost_usd: cost.map(|cost| cost.usd),
+                cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
+                accuracy,
+                session_id,
+                project: None,
+                title: None,
+            });
         }
     }
 
     if out.len() == before && sqlite_table_exists(&conn, "ItemTable") {
-        if let Ok(mut stmt) = conn.prepare(
+        let mut stmt = conn.prepare(
             "SELECT key, value FROM ItemTable WHERE key IN ('aiService.generations', 'aiService.prompts')",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |row| {
-                let key: String = row.get(0)?;
-                let val = row.get_ref(1).ok().and_then(sqlite_val_to_string);
-                Ok((key, val))
-            }) {
-                let db_tag = path.display().to_string();
-                for (key, val_opt) in rows.flatten() {
-                    let val_str = match val_opt {
-                        Some(s) => s,
-                        None => continue,
-                    };
-                    let arr = match serde_json::from_str::<Value>(&val_str) {
-                        Ok(Value::Array(a)) => a,
-                        _ => continue,
-                    };
-                    for (idx, item) in arr.iter().enumerate() {
-                        let text = item
-                            .get("textDescription")
-                            .or_else(|| item.get("text"))
-                            .and_then(|s| s.as_str())
-                            .unwrap_or("");
-                        if text.trim().is_empty() {
-                            continue;
-                        }
-                        let ts = item
-                            .get("unixMs")
-                            .and_then(parse_timestamp_value)
-                            .unwrap_or_else(Timestamp::now);
-                        let est = count_tokens(text, Some("cursor-composer"));
-                        if est == 0 {
-                            continue;
-                        }
-                        let is_prompt = key.ends_with("prompts");
-                        let (input, output) = if is_prompt { (est, 0) } else { (0, est) };
-                        let id = deterministic_id(&["cursor-item", &db_tag, &key, &idx.to_string()]);
-                        out.push(UsageEvent {
-                            id,
-                            timestamp: ts,
-                            provider: "cursor".to_string(),
-                            source: "cursor-local".to_string(),
-                            source_kind: SourceKind::LocalLog,
-                            model: "cursor-composer".to_string(),
-                            input_tokens: input,
-                            output_tokens: output,
-                            cache_read_tokens: 0,
-                            cache_write_tokens: 0,
-                            reasoning_tokens: 0,
-                            cost_usd: estimate_cost_with_provider(
-                                "cursor",
-                                "cursor-composer",
-                                input,
-                                output,
-                                0,
-                                0,
-                                0,
-                            ),
-                            accuracy: TokenAccuracy::Estimated,
-                            session_id: None,
-                            project: None,
-                            title: None,
-                        });
-                    }
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let key: String = row.get(0)?;
+            let val = sqlite_val_to_string(row.get_ref(1)?);
+            Ok((key, val))
+        })?;
+        let db_tag = path.display().to_string();
+        for row in rows {
+            let (key, val_opt) = row?;
+            let val_str = match val_opt {
+                Some(s) => s,
+                None => continue,
+            };
+            let Some(Value::Array(arr)) = parse_json_line(path, &val_str) else {
+                continue;
+            };
+            for (idx, item) in arr.iter().enumerate() {
+                let text = item
+                    .get("textDescription")
+                    .or_else(|| item.get("text"))
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("");
+                if text.trim().is_empty() {
+                    continue;
                 }
+                let ts = item
+                    .get("unixMs")
+                    .and_then(parse_timestamp_value)
+                    .unwrap_or_else(Timestamp::now);
+                let est = count_tokens(text, Some("cursor-composer"));
+                if est == 0 {
+                    continue;
+                }
+                let is_prompt = key.ends_with("prompts");
+                let (input, output) = if is_prompt { (est, 0) } else { (0, est) };
+                let id = deterministic_id(&["cursor-item", &db_tag, &key, &idx.to_string()]);
+                let cost = estimate_cost_with_provider(
+                    "cursor",
+                    "cursor-composer",
+                    input,
+                    output,
+                    0,
+                    0,
+                    0,
+                );
+                out.push(UsageEvent {
+                    id,
+                    timestamp: ts,
+                    provider: "cursor".to_string(),
+                    source: "cursor-local".to_string(),
+                    source_kind: SourceKind::LocalLog,
+                    model: "cursor-composer".to_string(),
+                    input_tokens: input,
+                    output_tokens: output,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                    reasoning_tokens: 0,
+                    cost_usd: cost.map(|cost| cost.usd),
+                    cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
+                    accuracy: TokenAccuracy::Estimated,
+                    session_id: None,
+                    project: None,
+                    title: None,
+                });
             }
         }
     }
@@ -404,13 +424,8 @@ fn parse_agent_transcript_jsonl(path: &Path, out: &mut Vec<UsageEvent>) -> Resul
         .unwrap_or_else(Timestamp::now);
 
     for (idx, line_res) in reader.lines().enumerate() {
-        let line = match line_res {
-            Ok(l) if !l.trim().is_empty() => l,
-            _ => continue,
-        };
-        let v: Value = match serde_json::from_str(&line) {
-            Ok(v) => v,
-            Err(_) => continue,
+        let Some(v) = read_jsonl_line(path, idx + 1, line_res)? else {
+            continue;
         };
 
         let role = v
@@ -453,6 +468,7 @@ fn parse_agent_transcript_jsonl(path: &Path, out: &mut Vec<UsageEvent>) -> Resul
             &idx.to_string(),
         ]);
 
+        let cost = estimate_cost_with_provider("cursor", &model, input, output, 0, 0, 0);
         out.push(UsageEvent {
             id,
             timestamp: ts,
@@ -465,7 +481,8 @@ fn parse_agent_transcript_jsonl(path: &Path, out: &mut Vec<UsageEvent>) -> Resul
             cache_read_tokens: 0,
             cache_write_tokens: 0,
             reasoning_tokens: 0,
-            cost_usd: estimate_cost_with_provider("cursor", &model, input, output, 0, 0, 0),
+            cost_usd: cost.map(|cost| cost.usd),
+            cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
             accuracy: TokenAccuracy::Estimated,
             session_id: session_id.clone(),
             project: None,
@@ -501,19 +518,19 @@ fn parse_chat_store_db(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
             .ok()
             .and_then(sqlite_val_to_string)
             .unwrap_or_default();
-        let data = row.get_ref(1).ok().and_then(sqlite_val_to_string);
+        let data = sqlite_val_to_string(row.get_ref(1)?);
         Ok((id, data))
     })?;
 
-    for (idx, row_res) in rows.flatten().enumerate() {
+    for (idx, row_res) in rows.enumerate() {
+        let row_res = row_res?;
         let (blob_id, data_opt) = row_res;
         let data_str = match data_opt {
             Some(s) if s.trim_start().starts_with('{') => s,
             _ => continue,
         };
-        let v: Value = match serde_json::from_str(&data_str) {
-            Ok(v) => v,
-            Err(_) => continue,
+        let Some(v) = parse_json_line(path, &data_str) else {
+            continue;
         };
 
         let role = v.get("role").and_then(|s| s.as_str()).unwrap_or("");
@@ -545,6 +562,7 @@ fn parse_chat_store_db(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
             &idx_part,
         ]);
 
+        let cost = estimate_cost_with_provider("cursor", "cursor-agent", input, output, 0, 0, 0);
         out.push(UsageEvent {
             id,
             timestamp: fallback_ts,
@@ -557,7 +575,8 @@ fn parse_chat_store_db(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
             cache_read_tokens: 0,
             cache_write_tokens: 0,
             reasoning_tokens: 0,
-            cost_usd: estimate_cost_with_provider("cursor", "cursor-agent", input, output, 0, 0, 0),
+            cost_usd: cost.map(|cost| cost.usd),
+            cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
             accuracy: TokenAccuracy::Estimated,
             session_id: session_id.clone(),
             project: None,

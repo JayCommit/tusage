@@ -1,5 +1,5 @@
 use crate::model::AggregateRow;
-use crate::report::{format_compact, format_tokens, format_usd};
+use crate::report::{fallback_note, format_compact, format_cost, format_tokens};
 use comfy_table::{
     modifiers::UTF8_ROUND_CORNERS, presets::UTF8_FULL, Attribute, Cell, CellAlignment, Color,
     ContentArrangement, Table,
@@ -68,7 +68,7 @@ pub fn render_kpi_strip(totals: &AggregateRow, date_span: Option<&(String, Strin
         ))
         .add_attribute(Attribute::Bold)
         .fg(Color::Green),
-        Cell::new(format_usd(totals.cost_usd))
+        Cell::new(format_cost(totals))
             .add_attribute(Attribute::Bold)
             .fg(Color::Yellow),
         Cell::new(format_tokens(totals.events)),
@@ -158,7 +158,7 @@ pub fn render_summary_table(title: &str, rows: &[AggregateRow], totals: &Aggrega
                 .add_attribute(Attribute::Bold)
                 .set_alignment(CellAlignment::Right),
             Cell::new(acc_label).fg(acc_color),
-            Cell::new(format_usd(r.cost_usd))
+            Cell::new(format_cost(r))
                 .fg(Color::Yellow)
                 .set_alignment(CellAlignment::Right),
             Cell::new(bar).fg(bar_colors[idx % bar_colors.len()]),
@@ -167,5 +167,8 @@ pub fn render_summary_table(title: &str, rows: &[AggregateRow], totals: &Aggrega
 
     out.push_str(&table.to_string());
     out.push('\n');
+    if rows.iter().any(|row| row.fallback_cost_usd > 0.0) {
+        out.push_str(&format!("  {}\n", fallback_note(totals.fallback_cost_usd)));
+    }
     out
 }

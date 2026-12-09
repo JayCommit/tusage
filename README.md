@@ -73,6 +73,10 @@ tusage reset --yes                  # wipe the tusage database
 
 `Exact` means the tool recorded token counts. `Est` means tusage had to estimate them.
 
+API costs are estimates based on list prices checked on 2026-12-09. Subscriptions such as Cursor, Copilot and ChatGPT Plus are billed by plan, not per token.
+
+A `*` next to a cost means some usage was priced at the provider's default rate because its model is missing from the price table.
+
 ### Chat exports
 
 Drop an export into `~/Downloads` or run `tusage import <file>`. It detects `.zip`, `.json` and `.csv` for ChatGPT, Claude.ai, Grok, Google Gemini Takeout and the Cursor billing CSV. Pass `--no-downloads` to `collect` to skip the Downloads scan.
@@ -95,7 +99,7 @@ Organization-level APIs report everything billed to that key, which can overlap 
 
 - No telemetry, analytics or crash reporting.
 - The database is created with `0600` permissions in a `0700` directory on Unix. `tusage paths` shows where it is.
-- It stores usage metadata only: `id`, `timestamp`, `provider`, `source`, `source_kind`, `model`, input, output, cache read, cache write and reasoning token counts, `cost_usd`, `accuracy`, and optionally `session_id`, `project` and `title`. Conversation text and credentials are never written to it.
+- It stores usage metadata only: `id`, `timestamp`, `provider`, `source`, `source_kind`, `model`, input, output, cache read, cache write and reasoning token counts, `cost_usd`, `cost_is_fallback`, `accuracy`, and optionally `session_id`, `project` and `title`. Conversation text and credentials are never written to it.
 - `tusage reset --yes` deletes the database. Your tools' own logs and exports aren't touched.
 
 ## Contributing

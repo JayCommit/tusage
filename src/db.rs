@@ -1,9 +1,10 @@
 use crate::model::{
     format_timestamp, AggregateRow, ImportStats, QueryFilter, SourceKind, TokenAccuracy, UsageEvent,
 };
+use crate::pricing::normalize_model;
 use anyhow::{Context, Result};
 use jiff::Timestamp;
-use rusqlite::{params, types::Value, Connection};
+use rusqlite::{params, types::Value, Connection, TransactionBehavior};
 use std::path::Path;
 use std::str::FromStr;
 
@@ -108,7 +109,7 @@ impl Database {
         }
         let conn = Connection::open(path)
             .with_context(|| format!("Failed to open SQLite database at {}", path.display()))?;
-        let db = Self { conn };
+        let mut db = Self { conn };
         db.init_schema()?;
         #[cfg(unix)]
         enforce_unix_db_perms(path);
@@ -117,12 +118,12 @@ impl Database {
 
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
-        let db = Self { conn };
+        let mut db = Self { conn };
         db.init_schema()?;
         Ok(db)
     }
 
-    fn init_schema(&self) -> Result<()> {
+    fn init_schema(&mut self) -> Result<()> {
         self.conn.execute_batch(
             r#"
             PRAGMA journal_mode = WAL;
@@ -149,7 +150,8 @@ impl Database {
                 accuracy TEXT NOT NULL,
                 session_id TEXT,
                 project TEXT,
-                title TEXT
+                title TEXT,
+                cost_is_fallback INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE INDEX IF NOT EXISTS idx_usage_timestamp ON usage_events(timestamp);
@@ -158,6 +160,21 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_usage_model ON usage_events(model);
             "#,
         )?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let has_column: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('usage_events') WHERE name = 'cost_is_fallback')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_column {
+            tx.execute(
+                "ALTER TABLE usage_events ADD COLUMN cost_is_fallback INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -244,8 +261,8 @@ impl Database {
                 INSERT INTO usage_events (
                     id, timestamp, provider, source, source_kind, model,
                     input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-                    reasoning_tokens, cost_usd, accuracy, session_id, project, title
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                    reasoning_tokens, cost_usd, accuracy, session_id, project, title, cost_is_fallback
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
                 ON CONFLICT(id) DO UPDATE SET
                     input_tokens = excluded.input_tokens,
                     output_tokens = excluded.output_tokens,
@@ -253,6 +270,8 @@ impl Database {
                     cache_write_tokens = excluded.cache_write_tokens,
                     reasoning_tokens = excluded.reasoning_tokens,
                     cost_usd = excluded.cost_usd,
+                    cost_is_fallback = excluded.cost_is_fallback,
+                    model = excluded.model,
                     accuracy = excluded.accuracy
                 WHERE (excluded.input_tokens + excluded.output_tokens + excluded.cache_read_tokens + excluded.cache_write_tokens + excluded.reasoning_tokens)
                     > (usage_events.input_tokens + usage_events.output_tokens + usage_events.cache_read_tokens + usage_events.cache_write_tokens + usage_events.reasoning_tokens)
@@ -266,7 +285,7 @@ impl Database {
                     ev.provider,
                     ev.source,
                     ev.source_kind.as_str(),
-                    ev.model,
+                    normalize_model(&ev.model),
                     ev.input_tokens.min(i64::MAX as u64) as i64,
                     ev.output_tokens.min(i64::MAX as u64) as i64,
                     ev.cache_read_tokens.min(i64::MAX as u64) as i64,
@@ -277,6 +296,7 @@ impl Database {
                     ev.session_id,
                     ev.project,
                     ev.title,
+                    ev.cost_is_fallback,
                 ])?;
                 if changed > 0 {
                     stats.inserted += 1;
@@ -327,7 +347,7 @@ impl Database {
             r#"
             SELECT id, timestamp, provider, source, source_kind, model,
                    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-                   reasoning_tokens, cost_usd, accuracy, session_id, project, title
+                   reasoning_tokens, cost_usd, accuracy, session_id, project, title, cost_is_fallback
             FROM usage_events
             {where_sql}
             ORDER BY timestamp ASC
@@ -355,6 +375,7 @@ impl Database {
                 cache_write_tokens: row.get::<_, i64>(9)?.max(0) as u64,
                 reasoning_tokens: row.get::<_, i64>(10)?.max(0) as u64,
                 cost_usd: row.get(11)?,
+                cost_is_fallback: row.get(16)?,
                 accuracy: TokenAccuracy::from_str(&acc).unwrap_or(TokenAccuracy::Estimated),
                 session_id: row.get(13)?,
                 project: row.get(14)?,
@@ -390,7 +411,8 @@ impl Database {
                 COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + reasoning_tokens), 0) AS total_tokens,
                 COALESCE(SUM(CASE WHEN accuracy = 'exact' THEN input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + reasoning_tokens ELSE 0 END), 0) AS exact_tokens,
                 COALESCE(SUM(CASE WHEN accuracy != 'exact' THEN input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + reasoning_tokens ELSE 0 END), 0) AS estimated_tokens,
-                COALESCE(SUM(COALESCE(cost_usd, 0.0)), 0.0) AS cost_usd
+                COALESCE(SUM(cost_usd), 0.0) AS cost_usd,
+                COALESCE(SUM(CASE WHEN cost_is_fallback THEN cost_usd END), 0.0) AS fallback_cost_usd
             FROM usage_events
             {where_sql}
             GROUP BY grp
@@ -412,6 +434,7 @@ impl Database {
                 exact_tokens: row.get::<_, i64>(8)?.max(0) as u64,
                 estimated_tokens: row.get::<_, i64>(9)?.max(0) as u64,
                 cost_usd: row.get(10)?,
+                fallback_cost_usd: row.get(11)?,
             })
         })?;
 
@@ -436,7 +459,8 @@ impl Database {
                 COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + reasoning_tokens), 0),
                 COALESCE(SUM(CASE WHEN accuracy = 'exact' THEN input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + reasoning_tokens ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN accuracy != 'exact' THEN input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + reasoning_tokens ELSE 0 END), 0),
-                COALESCE(SUM(COALESCE(cost_usd, 0.0)), 0.0)
+                COALESCE(SUM(cost_usd), 0.0),
+                COALESCE(SUM(CASE WHEN cost_is_fallback THEN cost_usd END), 0.0)
             FROM usage_events
             {where_sql}
             "#
@@ -456,8 +480,59 @@ impl Database {
                 exact_tokens: row.get::<_, i64>(7)?.max(0) as u64,
                 estimated_tokens: row.get::<_, i64>(8)?.max(0) as u64,
                 cost_usd: row.get(9)?,
+                fallback_cost_usd: row.get(10)?,
             })
         })?;
         Ok(row)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migration_defaults_legacy_costs_and_aggregates_new_fallback_costs() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("usage.db");
+        let mut db = Database::open(&path)?;
+        let mut event: UsageEvent = serde_json::from_value(serde_json::json!({
+            "id": "legacy",
+            "timestamp": "2026-12-09T00:00:00Z",
+            "provider": "claude",
+            "source": "claude-code",
+            "source_kind": "local_log",
+            "model": "Anthropic/Claude-Opus-4-5",
+            "input_tokens": 1000000,
+            "output_tokens": 0,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "reasoning_tokens": 0,
+            "cost_usd": 5.0,
+            "accuracy": "exact"
+        }))?;
+        db.insert_events("claude-code", &[event.clone()])?;
+        db.conn
+            .execute("ALTER TABLE usage_events DROP COLUMN cost_is_fallback", [])?;
+        drop(db);
+
+        let mut db = Database::open(&path)?;
+        let filter = QueryFilter::default();
+        let legacy = db.query_events(&filter)?.remove(0);
+        assert_eq!(legacy.model, "claude-opus-4.5");
+        assert!(!legacy.cost_is_fallback);
+
+        event.id = "fallback".to_string();
+        event.model = "claude-unknown".to_string();
+        event.cost_usd = Some(3.0);
+        event.cost_is_fallback = true;
+        db.insert_events("claude-code", &[event])?;
+
+        let totals = db.totals(&filter)?;
+        assert_eq!(totals.cost_usd, 8.0);
+        assert_eq!(totals.fallback_cost_usd, 3.0);
+        let providers = db.aggregate_by(GroupBy::Provider, &filter)?;
+        assert_eq!(providers[0].fallback_cost_usd, 3.0);
+        Ok(())
     }
 }

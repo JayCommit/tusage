@@ -1,4 +1,4 @@
-use crate::collectors::common;
+use crate::collectors::common::{self, note_skipped_file};
 use crate::collectors::parse_timestamp_value;
 use crate::model::{deterministic_id, format_timestamp, SourceKind, TokenAccuracy, UsageEvent};
 use crate::pricing::estimate_cost_with_provider;
@@ -54,8 +54,10 @@ pub fn import_export(path: &Path, format: ExportFormat) -> Result<(String, Vec<U
     } else {
         let fallback_ts = common::file_mtime_utc(path);
         let raw = common::read_to_string_capped(path, MAX_ARCHIVE_BYTES)
+            .inspect_err(|err| note_skipped_file(path, err))
             .with_context(|| format!("Failed to read {}", path.display()))?;
         let val: Value = serde_json::from_str(&raw)
+            .inspect_err(|err| note_skipped_file(path, err))
             .with_context(|| format!("Failed to parse JSON in {}", path.display()))?;
         dispatch_json(&val, format, fallback_ts)
     }
@@ -63,8 +65,10 @@ pub fn import_export(path: &Path, format: ExportFormat) -> Result<(String, Vec<U
 
 fn import_zip(path: &Path, format: ExportFormat) -> Result<(String, Vec<UsageEvent>)> {
     let fallback_ts = common::file_mtime_utc(path);
-    let file = File::open(path).with_context(|| format!("Failed to open {}", path.display()))?;
-    let mut archive = ZipArchive::new(file)?;
+    let file = File::open(path)
+        .inspect_err(|err| note_skipped_file(path, err))
+        .with_context(|| format!("Failed to open {}", path.display()))?;
+    let mut archive = ZipArchive::new(file).inspect_err(|err| note_skipped_file(path, err))?;
 
     let mut all_events = Vec::new();
     let mut detected_source = String::from("export-zip");
@@ -72,16 +76,24 @@ fn import_zip(path: &Path, format: ExportFormat) -> Result<(String, Vec<UsageEve
 
     let entry_count = archive.len().min(MAX_ZIP_ENTRIES);
     for i in 0..entry_count {
-        let Ok(entry) = archive.by_index(i) else {
-            continue;
+        let entry = match archive.by_index(i) {
+            Ok(entry) => entry,
+            Err(err) => {
+                note_skipped_file(path, &format_args!("ZIP entry {i}: {err}"));
+                continue;
+            }
         };
         if entry.is_dir() {
             continue;
         }
-        let Ok(name) = entry.name() else {
-            continue;
+        let entry_name = match entry.name() {
+            Ok(name) => name.to_string(),
+            Err(err) => {
+                note_skipped_file(path, &format_args!("ZIP entry {i}: {err}"));
+                continue;
+            }
         };
-        let name = name.to_lowercase();
+        let name = entry_name.to_lowercase();
         if !name.ends_with(".json") {
             continue;
         }
@@ -96,6 +108,10 @@ fn import_zip(path: &Path, format: ExportFormat) -> Result<(String, Vec<UsageEve
         }
 
         if entry.size() > MAX_ENTRY_BYTES {
+            note_skipped_file(
+                path,
+                &format_args!("{entry_name}: exceeds ZIP entry size limit"),
+            );
             continue;
         }
         let remaining = MAX_ARCHIVE_BYTES.saturating_sub(total_bytes_read);
@@ -104,24 +120,26 @@ fn import_zip(path: &Path, format: ExportFormat) -> Result<(String, Vec<UsageEve
         }
         let limit = MAX_ENTRY_BYTES.min(remaining);
         let mut raw = Vec::new();
-        if entry.take(limit + 1).read_to_end(&mut raw).is_err() {
+        if let Err(err) = entry.take(limit + 1).read_to_end(&mut raw) {
+            note_skipped_file(path, &format_args!("{entry_name}: {err}"));
             continue;
         }
         total_bytes_read = total_bytes_read.saturating_add(raw.len() as u64);
         if raw.len() as u64 > limit {
+            note_skipped_file(path, &format_args!("{entry_name}: exceeds ZIP size limit"));
             continue;
         }
-        let Ok(buf) = String::from_utf8(raw) else {
-            continue;
-        };
 
-        if let Ok(val) = serde_json::from_str::<Value>(&buf) {
-            if let Ok((src, evs)) = dispatch_json(&val, format, fallback_ts) {
-                if !evs.is_empty() {
-                    detected_source = src;
-                    all_events.extend(evs);
+        match serde_json::from_slice::<Value>(&raw) {
+            Ok(val) => {
+                if let Ok((src, evs)) = dispatch_json(&val, format, fallback_ts) {
+                    if !evs.is_empty() {
+                        detected_source = src;
+                        all_events.extend(evs);
+                    }
                 }
             }
+            Err(err) => note_skipped_file(path, &format_args!("{entry_name}: {err}")),
         }
     }
 
@@ -283,7 +301,7 @@ fn parse_chatgpt_with_fallback(val: &Value, fallback_ts: Timestamp) -> Result<Ve
 
             let msg_id = msg.get("id").and_then(|s| s.as_str()).unwrap_or(node_id);
             let id = deterministic_id(&["chatgpt-export", conv_id, msg_id]);
-            let cost_usd = estimate_cost_with_provider("openai", &model, input, output, 0, 0, 0);
+            let cost = estimate_cost_with_provider("openai", &model, input, output, 0, 0, 0);
 
             events.push(UsageEvent {
                 id,
@@ -297,7 +315,8 @@ fn parse_chatgpt_with_fallback(val: &Value, fallback_ts: Timestamp) -> Result<Ve
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
                 reasoning_tokens: 0,
-                cost_usd,
+                cost_usd: cost.map(|cost| cost.usd),
+                cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
                 accuracy: TokenAccuracy::Estimated,
                 session_id: Some(conv_id.to_string()),
                 project: None,
@@ -391,7 +410,7 @@ fn parse_claude_web_with_fallback(val: &Value, fallback_ts: Timestamp) -> Result
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| idx.to_string());
             let id = deterministic_id(&["claude-web-export", conv_id, &msg_id]);
-            let cost_usd = estimate_cost_with_provider("claude", &model, input, output, 0, 0, 0);
+            let cost = estimate_cost_with_provider("claude", &model, input, output, 0, 0, 0);
 
             events.push(UsageEvent {
                 id,
@@ -405,7 +424,8 @@ fn parse_claude_web_with_fallback(val: &Value, fallback_ts: Timestamp) -> Result
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
                 reasoning_tokens: 0,
-                cost_usd,
+                cost_usd: cost.map(|cost| cost.usd),
+                cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
                 accuracy: TokenAccuracy::Estimated,
                 session_id: Some(conv_id.to_string()),
                 project: None,
@@ -510,7 +530,7 @@ fn parse_grok_with_fallback(val: &Value, fallback_ts: Timestamp) -> Result<Vec<U
                 .unwrap_or_else(|| idx.to_string());
 
             let id = deterministic_id(&["grok-export", &conv_id, &resp_id]);
-            let cost_usd = estimate_cost_with_provider("grok", &model, input, output, 0, 0, 0);
+            let cost = estimate_cost_with_provider("grok", &model, input, output, 0, 0, 0);
 
             events.push(UsageEvent {
                 id,
@@ -524,7 +544,8 @@ fn parse_grok_with_fallback(val: &Value, fallback_ts: Timestamp) -> Result<Vec<U
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
                 reasoning_tokens: 0,
-                cost_usd,
+                cost_usd: cost.map(|cost| cost.usd),
+                cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
                 accuracy: TokenAccuracy::Estimated,
                 session_id: Some(conv_id.clone()),
                 project: None,
@@ -603,7 +624,7 @@ fn parse_gemini_takeout_with_fallback(
             &idx.to_string(),
             prompt_text,
         ]);
-        let cost_usd = estimate_cost_with_provider("gemini", &model, input, output, 0, 0, 0);
+        let cost = estimate_cost_with_provider("gemini", &model, input, output, 0, 0, 0);
 
         events.push(UsageEvent {
             id,
@@ -617,7 +638,8 @@ fn parse_gemini_takeout_with_fallback(
             cache_read_tokens: 0,
             cache_write_tokens: 0,
             reasoning_tokens: 0,
-            cost_usd,
+            cost_usd: cost.map(|cost| cost.usd),
+            cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
             accuracy: TokenAccuracy::Estimated,
             session_id: None,
             project: None,
