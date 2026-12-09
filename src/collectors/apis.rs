@@ -1,7 +1,7 @@
 use crate::collectors::common;
 use crate::collectors::parse_timestamp_value;
 use crate::model::{deterministic_id, format_timestamp, SourceKind, TokenAccuracy, UsageEvent};
-use crate::pricing::estimate_cost_with_provider;
+use crate::pricing::{estimate_cost_with_provider, CostEstimate};
 use anyhow::{Context, Result};
 use jiff::{SignedDuration, Timestamp};
 use reqwest::blocking::Client;
@@ -120,7 +120,7 @@ pub fn parse_openai_usage_page(json: &Value, fallback_ts: Timestamp) -> Vec<Usag
                         &model,
                         project_id.as_deref().unwrap_or(""),
                     ]);
-                    let cost_usd = estimate_cost_with_provider(
+                    let cost = estimate_cost_with_provider(
                         "openai", &model, input, output, cache_read, 0, 0,
                     );
 
@@ -136,7 +136,8 @@ pub fn parse_openai_usage_page(json: &Value, fallback_ts: Timestamp) -> Vec<Usag
                         cache_read_tokens: cache_read,
                         cache_write_tokens: 0,
                         reasoning_tokens: 0,
-                        cost_usd,
+                        cost_usd: cost.map(|cost| cost.usd),
+                        cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
                         accuracy: TokenAccuracy::Exact,
                         session_id: None,
                         project: project_id,
@@ -262,7 +263,7 @@ pub fn parse_anthropic_usage_page(json: &Value, fallback_ts: Timestamp) -> Vec<U
 
                     let id =
                         deterministic_id(&["anthropic-api", &format_timestamp(start_ts), &model]);
-                    let cost_usd = estimate_cost_with_provider(
+                    let cost = estimate_cost_with_provider(
                         "claude",
                         &model,
                         input,
@@ -284,7 +285,8 @@ pub fn parse_anthropic_usage_page(json: &Value, fallback_ts: Timestamp) -> Vec<U
                         cache_read_tokens: cache_read,
                         cache_write_tokens: cache_write,
                         reasoning_tokens: 0,
-                        cost_usd,
+                        cost_usd: cost.map(|cost| cost.usd),
+                        cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
                         accuracy: TokenAccuracy::Exact,
                         session_id: None,
                         project: None,
@@ -398,9 +400,13 @@ pub fn parse_openrouter_activity(json: &Value) -> Vec<UsageEvent> {
             }
 
             let provider = common::canonical_provider("", &model, "openrouter");
-            let cost_usd = row.get("usage").and_then(|x| x.as_f64()).or_else(|| {
-                estimate_cost_with_provider(&provider, &model, input, output, 0, 0, reasoning)
-            });
+            let cost = row
+                .get("usage")
+                .and_then(|x| x.as_f64())
+                .map(CostEstimate::reported)
+                .or_else(|| {
+                    estimate_cost_with_provider(&provider, &model, input, output, 0, 0, reasoning)
+                });
 
             let id = deterministic_id(&["openrouter-api", date_str, &model]);
             events.push(UsageEvent {
@@ -415,7 +421,8 @@ pub fn parse_openrouter_activity(json: &Value) -> Vec<UsageEvent> {
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
                 reasoning_tokens: reasoning,
-                cost_usd,
+                cost_usd: cost.map(|cost| cost.usd),
+                cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
                 accuracy: TokenAccuracy::Exact,
                 session_id: None,
                 project: None,

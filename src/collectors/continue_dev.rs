@@ -1,4 +1,6 @@
-use crate::collectors::common::{self, canonical_provider, walk_files_by_ext};
+use crate::collectors::common::{
+    self, canonical_provider, note_skipped_file, read_jsonl_line, walk_files_by_ext,
+};
 use crate::collectors::parse_timestamp_value;
 use crate::model::{deterministic_id, format_timestamp, SourceKind, TokenAccuracy, UsageEvent};
 use crate::pricing::estimate_cost_with_provider;
@@ -14,10 +16,14 @@ pub fn collect_path(path: &Path) -> Result<Vec<UsageEvent>> {
     for p in walk_files_by_ext(path, &["jsonl", "json"], 3) {
         match p.extension().and_then(|s| s.to_str()) {
             Some("jsonl") => {
-                let _ = parse_dev_data_jsonl(&p, &mut events);
+                if let Err(err) = parse_dev_data_jsonl(&p, &mut events) {
+                    note_skipped_file(&p, &err);
+                }
             }
             Some("json") if p.file_name().and_then(|s| s.to_str()) != Some("sessions.json") => {
-                let _ = parse_session_json(&p, &mut events);
+                if let Err(err) = parse_session_json(&p, &mut events) {
+                    note_skipped_file(&p, &err);
+                }
             }
             _ => {}
         }
@@ -32,11 +38,7 @@ fn parse_dev_data_jsonl(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
     let fallback_ts = common::file_mtime_utc(path);
 
     for (idx, line) in reader.lines().enumerate() {
-        let line = match line {
-            Ok(l) if !l.trim().is_empty() => l,
-            _ => continue,
-        };
-        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+        let Some(v) = read_jsonl_line(path, idx + 1, line)? else {
             continue;
         };
 
@@ -68,7 +70,7 @@ fn parse_dev_data_jsonl(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
 
         let id = deterministic_id(&["continue-dev", fname, &idx.to_string(), &ts_key]);
         let provider = canonical_provider("", &model, "continue-dev");
-        let cost_usd = estimate_cost_with_provider(&provider, &model, input, output, 0, 0, 0);
+        let cost = estimate_cost_with_provider(&provider, &model, input, output, 0, 0, 0);
 
         out.push(UsageEvent {
             id,
@@ -82,7 +84,8 @@ fn parse_dev_data_jsonl(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
             cache_read_tokens: 0,
             cache_write_tokens: 0,
             reasoning_tokens: 0,
-            cost_usd,
+            cost_usd: cost.map(|cost| cost.usd),
+            cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
             accuracy: TokenAccuracy::Exact,
             session_id: v
                 .get("sessionId")
@@ -145,7 +148,7 @@ fn parse_session_json(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
             &idx.to_string(),
         ]);
         let provider = canonical_provider("", &model, "continue-dev");
-        let cost_usd = estimate_cost_with_provider(&provider, &model, input, output, 0, 0, 0);
+        let cost = estimate_cost_with_provider(&provider, &model, input, output, 0, 0, 0);
 
         out.push(UsageEvent {
             id,
@@ -159,7 +162,8 @@ fn parse_session_json(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
             cache_read_tokens: 0,
             cache_write_tokens: 0,
             reasoning_tokens: 0,
-            cost_usd,
+            cost_usd: cost.map(|cost| cost.usd),
+            cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
             accuracy: TokenAccuracy::Estimated,
             session_id: session_id.clone(),
             project: v

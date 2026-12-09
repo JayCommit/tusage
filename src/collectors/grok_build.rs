@@ -1,10 +1,10 @@
 use crate::collectors::common::{
-    self, extract_json_text, open_sqlite_ro, split_inclusive_tokens, sqlite_val_to_string,
-    walk_files_by_ext,
+    self, extract_json_text, note_skipped_file, open_sqlite_ro, read_jsonl_line,
+    split_inclusive_tokens, sqlite_val_to_string, walk_files_by_ext,
 };
 use crate::collectors::parse_timestamp_value;
 use crate::model::{deterministic_id, format_timestamp, SourceKind, TokenAccuracy, UsageEvent};
-use crate::pricing::estimate_cost_with_provider;
+use crate::pricing::{estimate_cost_with_provider, CostEstimate};
 use crate::tokenizer::count_tokens;
 use anyhow::Result;
 use jiff::Timestamp;
@@ -33,15 +33,33 @@ pub fn collect_grok_build(path: &Path) -> Result<Vec<UsageEvent>> {
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_lowercase();
-        let meta = read_session_meta(path.parent().unwrap_or(path));
-        if name == "updates.jsonl" {
-            let _ = parse_grok_updates_jsonl(path, &meta, &mut events);
-        } else if name == "usage.json" || name == "summary.json" {
-            let _ = parse_grok_usage_or_summary(path, &meta, &mut events);
+        let session_dir = path.parent().unwrap_or(path);
+        let summary_path = if name == "summary.json" {
+            path.to_path_buf()
+        } else {
+            session_dir.join("summary.json")
+        };
+        let (meta, summary) = read_session_meta(session_dir, &summary_path);
+        if name == "summary.json" {
+            if let Some(summary) = summary {
+                push_grok_usage(&summary, &meta, &mut events);
+            }
+        } else if name == "updates.jsonl" {
+            if let Err(err) = parse_grok_updates_jsonl(path, &meta, &mut events) {
+                note_skipped_file(path, &err);
+            }
+        } else if name == "usage.json" {
+            if let Err(err) = parse_grok_usage_or_summary(path, &meta, &mut events) {
+                note_skipped_file(path, &err);
+            }
         } else if name == "chat_history.jsonl" {
-            let _ = parse_grok_chat_history_jsonl(path, &meta, &mut events);
+            if let Err(err) = parse_grok_chat_history_jsonl(path, &meta, &mut events) {
+                note_skipped_file(path, &err);
+            }
         } else if name.ends_with(".jsonl") {
-            let _ = parse_grok_updates_jsonl(path, &meta, &mut events);
+            if let Err(err) = parse_grok_updates_jsonl(path, &meta, &mut events) {
+                note_skipped_file(path, &err);
+            }
         }
         return Ok(events);
     }
@@ -71,32 +89,37 @@ pub fn collect_grok_build(path: &Path) -> Result<Vec<UsageEvent>> {
     dirs_sorted.sort();
 
     for dir in dirs_sorted {
-        let meta = read_session_meta(&dir);
+        let (meta, summary) = read_session_meta(&dir, &dir.join("summary.json"));
         let before = events.len();
 
         let updates = dir.join("updates.jsonl");
         if updates.is_file() {
-            let _ = parse_grok_updates_jsonl(&updates, &meta, &mut events);
+            if let Err(err) = parse_grok_updates_jsonl(&updates, &meta, &mut events) {
+                note_skipped_file(&updates, &err);
+            }
         }
 
         if events.len() == before {
             let usage_json = dir.join("usage.json");
             if usage_json.is_file() {
-                let _ = parse_grok_usage_or_summary(&usage_json, &meta, &mut events);
+                if let Err(err) = parse_grok_usage_or_summary(&usage_json, &meta, &mut events) {
+                    note_skipped_file(&usage_json, &err);
+                }
             }
         }
 
         if events.len() == before {
-            let summary_json = dir.join("summary.json");
-            if summary_json.is_file() {
-                let _ = parse_grok_usage_or_summary(&summary_json, &meta, &mut events);
+            if let Some(summary) = summary {
+                push_grok_usage(&summary, &meta, &mut events);
             }
         }
 
         if events.len() == before {
             let chat_hist = dir.join("chat_history.jsonl");
             if chat_hist.is_file() {
-                let _ = parse_grok_chat_history_jsonl(&chat_hist, &meta, &mut events);
+                if let Err(err) = parse_grok_chat_history_jsonl(&chat_hist, &meta, &mut events) {
+                    note_skipped_file(&chat_hist, &err);
+                }
             }
         }
     }
@@ -104,7 +127,7 @@ pub fn collect_grok_build(path: &Path) -> Result<Vec<UsageEvent>> {
     Ok(events)
 }
 
-fn read_session_meta(session_dir: &Path) -> GrokSessionMeta {
+fn read_session_meta(session_dir: &Path, summary_path: &Path) -> (GrokSessionMeta, Option<Value>) {
     let mut meta = GrokSessionMeta {
         session_id: session_dir
             .file_name()
@@ -126,57 +149,64 @@ fn read_session_meta(session_dir: &Path) -> GrokSessionMeta {
         title: None,
     };
 
-    let summary_path = session_dir.join("summary.json");
-    if let Ok(raw) = std::fs::read_to_string(&summary_path) {
-        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-            if let Some(id) = v
-                .pointer("/info/id")
-                .or_else(|| v.get("sessionId"))
-                .or_else(|| v.get("id"))
-                .and_then(|s| s.as_str())
-                .filter(|s| !s.trim().is_empty())
-            {
-                meta.session_id = id.to_string();
-            }
-            if let Some(cwd) = v
-                .pointer("/info/cwd")
-                .or_else(|| v.get("cwd"))
-                .and_then(|s| s.as_str())
-                .filter(|s| !s.trim().is_empty())
-            {
-                meta.project = Some(cwd.to_string());
-            }
-            if let Some(m) = v
-                .get("current_model_id")
-                .or_else(|| v.get("model_id"))
-                .or_else(|| v.get("model"))
-                .and_then(|s| s.as_str())
-                .filter(|s| !s.trim().is_empty())
-            {
-                meta.model = m.to_string();
-            }
-            if let Some(ts) = v
-                .get("updated_at")
-                .or_else(|| v.get("created_at"))
-                .or_else(|| v.get("updatedAt"))
-                .or_else(|| v.get("createdAt"))
-                .and_then(parse_timestamp_value)
-            {
-                meta.timestamp = ts;
-            }
-            if let Some(t) = v
-                .get("generated_title")
-                .or_else(|| v.get("session_summary"))
-                .or_else(|| v.get("title"))
-                .and_then(|s| s.as_str())
-                .filter(|s| !s.trim().is_empty())
-            {
-                meta.title = Some(t.chars().take(100).collect());
-            }
+    let summary = match std::fs::read_to_string(summary_path) {
+        Ok(raw) => serde_json::from_str::<Value>(&raw)
+            .inspect_err(|err| note_skipped_file(summary_path, err))
+            .ok(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => {
+            note_skipped_file(summary_path, &err);
+            None
+        }
+    };
+    if let Some(v) = &summary {
+        if let Some(id) = v
+            .pointer("/info/id")
+            .or_else(|| v.get("sessionId"))
+            .or_else(|| v.get("id"))
+            .and_then(|s| s.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            meta.session_id = id.to_string();
+        }
+        if let Some(cwd) = v
+            .pointer("/info/cwd")
+            .or_else(|| v.get("cwd"))
+            .and_then(|s| s.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            meta.project = Some(cwd.to_string());
+        }
+        if let Some(m) = v
+            .get("current_model_id")
+            .or_else(|| v.get("model_id"))
+            .or_else(|| v.get("model"))
+            .and_then(|s| s.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            meta.model = m.to_string();
+        }
+        if let Some(ts) = v
+            .get("updated_at")
+            .or_else(|| v.get("created_at"))
+            .or_else(|| v.get("updatedAt"))
+            .or_else(|| v.get("createdAt"))
+            .and_then(parse_timestamp_value)
+        {
+            meta.timestamp = ts;
+        }
+        if let Some(t) = v
+            .get("generated_title")
+            .or_else(|| v.get("session_summary"))
+            .or_else(|| v.get("title"))
+            .and_then(|s| s.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            meta.title = Some(t.chars().take(100).collect());
         }
     }
 
-    meta
+    (meta, summary)
 }
 
 fn parse_grok_chat_history_jsonl(
@@ -195,11 +225,7 @@ fn parse_grok_chat_history_jsonl(
         .unwrap_or(meta.timestamp);
 
     for (idx, line_res) in reader.lines().enumerate() {
-        let line = match line_res {
-            Ok(l) if !l.trim().is_empty() => l,
-            _ => continue,
-        };
-        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+        let Some(v) = read_jsonl_line(path, idx + 1, line_res)? else {
             continue;
         };
 
@@ -272,6 +298,7 @@ fn parse_grok_chat_history_jsonl(
         let (input, output) = if is_input { (tokens, 0) } else { (0, tokens) };
 
         let id = deterministic_id(&["grok-build-chat-v4", &meta.session_id, &idx.to_string()]);
+        let cost = estimate_cost_with_provider("grok", &model, input, output, 0, 0, 0);
         out.push(UsageEvent {
             id,
             timestamp: ts,
@@ -284,7 +311,8 @@ fn parse_grok_chat_history_jsonl(
             cache_read_tokens: 0,
             cache_write_tokens: 0,
             reasoning_tokens: 0,
-            cost_usd: estimate_cost_with_provider("grok", &model, input, output, 0, 0, 0),
+            cost_usd: cost.map(|cost| cost.usd),
+            cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
             accuracy: TokenAccuracy::Estimated,
             session_id: Some(meta.session_id.clone()),
             project: meta.project.clone(),
@@ -318,11 +346,17 @@ pub fn collect_grok_bot(path: &Path) -> Result<Vec<UsageEvent>> {
             .unwrap_or("")
             .to_lowercase();
         if ext == "jsonl" {
-            let _ = parse_grok_bot_jsonl(&file, &mut events);
+            if let Err(err) = parse_grok_bot_jsonl(&file, &mut events) {
+                note_skipped_file(&file, &err);
+            }
         } else if ext == "json" {
-            let _ = parse_grok_bot_json(&file, &mut events);
+            if let Err(err) = parse_grok_bot_json(&file, &mut events) {
+                note_skipped_file(&file, &err);
+            }
         } else if ext == "db" || ext == "sqlite" {
-            let _ = parse_grok_bot_sqlite(&file, &mut events);
+            if let Err(err) = parse_grok_bot_sqlite(&file, &mut events) {
+                note_skipped_file(&file, &err);
+            }
         }
     }
 
@@ -338,11 +372,7 @@ fn parse_grok_updates_jsonl(
     let reader = BufReader::new(file);
 
     for (line_idx, line_res) in reader.lines().enumerate() {
-        let line = match line_res {
-            Ok(l) if !l.trim().is_empty() => l,
-            _ => continue,
-        };
-        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+        let Some(v) = read_jsonl_line(path, line_idx + 1, line_res)? else {
             continue;
         };
 
@@ -479,7 +509,7 @@ fn build_grok_event(
     let (uncached_input, non_reasoning_output) =
         split_inclusive_tokens(raw_input, raw_output, cache_read, cache_write, reasoning);
 
-    let cost_usd = u
+    let cost = u
         .get("costUsdTicks")
         .and_then(|x| x.as_f64())
         .filter(|t| *t > 0.0)
@@ -494,6 +524,7 @@ fn build_grok_event(
                 .and_then(|x| x.as_f64())
                 .filter(|c| *c > 0.0)
         })
+        .map(CostEstimate::reported)
         .or_else(|| {
             estimate_cost_with_provider(
                 "grok",
@@ -527,7 +558,8 @@ fn build_grok_event(
         cache_read_tokens: cache_read,
         cache_write_tokens: cache_write,
         reasoning_tokens: reasoning,
-        cost_usd,
+        cost_usd: cost.map(|cost| cost.usd),
+        cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
         accuracy: TokenAccuracy::Exact,
         session_id: session_id.map(|s| s.to_string()),
         project: project.map(|s| s.to_string()),
@@ -541,8 +573,12 @@ fn parse_grok_usage_or_summary(
     out: &mut Vec<UsageEvent>,
 ) -> Result<()> {
     let raw = std::fs::read_to_string(path)?;
-    let v: Value = serde_json::from_str(&raw)?;
+    let value = serde_json::from_str(&raw)?;
+    push_grok_usage(&value, meta, out);
+    Ok(())
+}
 
+fn push_grok_usage(v: &Value, meta: &GrokSessionMeta, out: &mut Vec<UsageEvent>) {
     if let Some(model_map) = v
         .get("modelUsage")
         .or_else(|| v.get("by_model"))
@@ -583,7 +619,7 @@ fn parse_grok_usage_or_summary(
         if let Some(ev) = build_grok_event(
             "grok-build",
             &meta.model,
-            &v,
+            v,
             meta.timestamp,
             None,
             Some(&meta.session_id),
@@ -593,7 +629,6 @@ fn parse_grok_usage_or_summary(
             out.push(ev);
         }
     }
-    Ok(())
 }
 
 fn parse_grok_bot_jsonl(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
@@ -603,11 +638,7 @@ fn parse_grok_bot_jsonl(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
     let fallback_ts = common::file_mtime_utc(path);
 
     for (idx, line_res) in reader.lines().enumerate() {
-        let line = match line_res {
-            Ok(l) if !l.trim().is_empty() => l,
-            _ => continue,
-        };
-        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+        let Some(v) = read_jsonl_line(path, idx + 1, line_res)? else {
             continue;
         };
         let explicit_ts = v
@@ -671,6 +702,7 @@ fn parse_grok_bot_json(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
                     (0, tokens)
                 };
             let id = deterministic_id(&["grok-bot", session_id.unwrap_or(""), &idx.to_string()]);
+            let cost = estimate_cost_with_provider("grok", &model, input, output, 0, 0, 0);
             out.push(UsageEvent {
                 id,
                 timestamp: ts,
@@ -683,7 +715,8 @@ fn parse_grok_bot_json(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
                 reasoning_tokens: 0,
-                cost_usd: estimate_cost_with_provider("grok", &model, input, output, 0, 0, 0),
+                cost_usd: cost.map(|cost| cost.usd),
+                cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
                 accuracy: TokenAccuracy::Estimated,
                 session_id: session_id.map(|s| s.to_string()),
                 project: None,
@@ -701,43 +734,40 @@ fn parse_grok_bot_sqlite(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
         if !common::sqlite_table_exists(&conn, table) {
             continue;
         }
-        if let Ok(mut stmt) = conn.prepare(&format!("SELECT content FROM {table}")) {
-            if let Ok(rows) = stmt.query_map([], |row| {
-                Ok(row.get_ref(0).ok().and_then(sqlite_val_to_string))
-            }) {
-                let sess = path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("grokbot");
-                for (idx, text_opt) in rows.flatten().enumerate() {
-                    let text = match text_opt {
-                        Some(t) if !t.trim().is_empty() => t,
-                        _ => continue,
-                    };
-                    let tokens = count_tokens(&text, Some("grok-bot"));
-                    let id = deterministic_id(&["grok-bot-db", sess, &idx.to_string()]);
-                    out.push(UsageEvent {
-                        id,
-                        timestamp: fallback_ts,
-                        provider: "grok".to_string(),
-                        source: "grok-bot".to_string(),
-                        source_kind: SourceKind::LocalLog,
-                        model: "grok-bot".to_string(),
-                        input_tokens: 0,
-                        output_tokens: tokens,
-                        cache_read_tokens: 0,
-                        cache_write_tokens: 0,
-                        reasoning_tokens: 0,
-                        cost_usd: estimate_cost_with_provider(
-                            "grok", "grok-bot", 0, tokens, 0, 0, 0,
-                        ),
-                        accuracy: TokenAccuracy::Estimated,
-                        session_id: Some(sess.to_string()),
-                        project: None,
-                        title: None,
-                    });
-                }
-            }
+        let mut stmt = conn.prepare(&format!("SELECT content FROM {table}"))?;
+        let rows = stmt.query_map([], |row| Ok(sqlite_val_to_string(row.get_ref(0)?)))?;
+        let sess = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("grokbot");
+        for (idx, row) in rows.enumerate() {
+            let text_opt = row?;
+            let text = match text_opt {
+                Some(t) if !t.trim().is_empty() => t,
+                _ => continue,
+            };
+            let tokens = count_tokens(&text, Some("grok-bot"));
+            let id = deterministic_id(&["grok-bot-db", sess, &idx.to_string()]);
+            let cost = estimate_cost_with_provider("grok", "grok-bot", 0, tokens, 0, 0, 0);
+            out.push(UsageEvent {
+                id,
+                timestamp: fallback_ts,
+                provider: "grok".to_string(),
+                source: "grok-bot".to_string(),
+                source_kind: SourceKind::LocalLog,
+                model: "grok-bot".to_string(),
+                input_tokens: 0,
+                output_tokens: tokens,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                cost_usd: cost.map(|cost| cost.usd),
+                cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
+                accuracy: TokenAccuracy::Estimated,
+                session_id: Some(sess.to_string()),
+                project: None,
+                title: None,
+            });
         }
     }
     Ok(())

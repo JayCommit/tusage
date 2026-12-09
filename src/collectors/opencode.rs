@@ -1,7 +1,9 @@
-use crate::collectors::common::{canonical_provider, open_sqlite_ro, sqlite_table_exists};
+use crate::collectors::common::{
+    canonical_provider, note_skipped_file, open_sqlite_ro, parse_json_line, sqlite_table_exists,
+};
 use crate::collectors::parse_timestamp_value;
 use crate::model::{deterministic_id, SourceKind, TokenAccuracy, UsageEvent};
-use crate::pricing::estimate_cost_usd;
+use crate::pricing::{estimate_cost_with_provider, CostEstimate};
 use anyhow::Result;
 use jiff::Timestamp;
 use serde_json::Value;
@@ -17,9 +19,13 @@ pub fn collect_path(path: &Path) -> Result<Vec<UsageEvent>> {
             .unwrap_or("")
             .to_lowercase();
         if ext == "db" || ext == "sqlite" {
-            let _ = parse_opencode_db(path, &mut events);
+            if let Err(err) = parse_opencode_db(path, &mut events) {
+                note_skipped_file(path, &err);
+            }
         } else if ext == "json" {
-            let _ = parse_message_json(path, &mut events);
+            if let Err(err) = parse_message_json(path, &mut events) {
+                note_skipped_file(path, &err);
+            }
         }
     } else if path.is_dir() {
         for entry in WalkDir::new(path).into_iter().filter_map(|e| e.ok()) {
@@ -29,11 +35,15 @@ pub fn collect_path(path: &Path) -> Result<Vec<UsageEvent>> {
             }
             let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
             if name == "opencode.db" {
-                let _ = parse_opencode_db(p, &mut events);
+                if let Err(err) = parse_opencode_db(p, &mut events) {
+                    note_skipped_file(p, &err);
+                }
             } else if p.extension().and_then(|s| s.to_str()) == Some("json") {
                 let p_str = p.to_string_lossy();
                 if p_str.contains("message") || name.starts_with("msg_") {
-                    let _ = parse_message_json(p, &mut events);
+                    if let Err(err) = parse_message_json(p, &mut events) {
+                        note_skipped_file(p, &err);
+                    }
                 }
             }
         }
@@ -101,11 +111,22 @@ fn parse_message_value(v: &Value, fallback_id: &str) -> Option<UsageEvent> {
         .and_then(|s| s.as_str())
         .map(|s| s.to_string());
 
-    let cost_usd = v
+    let cost = v
         .get("cost")
         .and_then(|x| x.as_f64())
         .filter(|c| *c > 0.0)
-        .or_else(|| estimate_cost_usd(&model, input, output, cache_read, cache_write, reasoning));
+        .map(CostEstimate::reported)
+        .or_else(|| {
+            estimate_cost_with_provider(
+                &provider,
+                &model,
+                input,
+                output,
+                cache_read,
+                cache_write,
+                reasoning,
+            )
+        });
 
     let id = deterministic_id(&["opencode", session_id.as_deref().unwrap_or(""), msg_id]);
 
@@ -121,7 +142,8 @@ fn parse_message_value(v: &Value, fallback_id: &str) -> Option<UsageEvent> {
         cache_read_tokens: cache_read,
         cache_write_tokens: cache_write,
         reasoning_tokens: reasoning,
-        cost_usd,
+        cost_usd: cost.map(|cost| cost.usd),
+        cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
         accuracy: TokenAccuracy::Exact,
         session_id,
         project,
@@ -152,8 +174,9 @@ pub fn parse_opencode_db(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
         Ok((id, data))
     })?;
 
-    for r in rows.flatten() {
-        if let Ok(v) = serde_json::from_str::<Value>(&r.1) {
+    for r in rows {
+        let r = r?;
+        if let Some(v) = parse_json_line(path, &r.1) {
             if let Some(ev) = parse_message_value(&v, &r.0) {
                 out.push(ev);
             }

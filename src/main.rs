@@ -3,15 +3,16 @@ use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use tusage::collectors::{
-    aider, antigravity, apis, claude_code, cline_roo, codex_cli, continue_dev, copilot_chat,
-    cursor,
+    aider, antigravity, apis, claude_code, cline_roo, codex_cli,
+    common::{note_skipped_file, take_skip_counts, SkipCounts},
+    continue_dev, copilot_chat, cursor,
     exports::{self, ExportFormat},
     gemini_cli, grok_build, llm_cli, lmstudio, opencode, parse_timestamp_str,
     parse_until_timestamp_str,
 };
 use tusage::db::{Database, GroupBy};
 use tusage::discovery;
-use tusage::model::QueryFilter;
+use tusage::model::{QueryFilter, UsageEvent};
 use tusage::paths;
 use tusage::pipeline::{self, CollectOptions};
 use tusage::report::{csv_json, html, terminal};
@@ -27,7 +28,7 @@ struct Cli {
     #[arg(long, global = true)]
     db: Option<PathBuf>,
 
-    /// Show all checked locations including empty/skipped ones
+    /// Show all checked locations and examples of skipped files and lines
     #[arg(short, long, global = true)]
     verbose: bool,
 
@@ -274,40 +275,24 @@ fn main() -> Result<()> {
             let mut db = Database::open(&db_path)?;
             let fmt = format.to_lowercase();
 
-            let (source_name, events) = match fmt.as_str() {
-                "claude-code" => ("claude-code".to_string(), claude_code::collect_path(&path)?),
-                "cursor-csv" | "cursor-vscdb" | "cursor" => {
-                    ("cursor".to_string(), cursor::collect_path(&path)?)
-                }
-                "grok-build" => (
-                    "grok-build".to_string(),
-                    grok_build::collect_grok_build(&path)?,
-                ),
-                "grok-bot" => ("grok-bot".to_string(), grok_build::collect_grok_bot(&path)?),
-                "gemini-cli" => ("gemini-cli".to_string(), gemini_cli::collect_path(&path)?),
-                "antigravity" => ("antigravity".to_string(), antigravity::collect_path(&path)?),
-                "codex-cli" => ("codex-cli".to_string(), codex_cli::collect_path(&path)?),
-                "opencode" => ("opencode".to_string(), opencode::collect_path(&path)?),
-                "cline" | "roo-code" | "kilo-code" => {
-                    (fmt.clone(), cline_roo::collect_path(&path, fmt.as_str())?)
-                }
-                "copilot-chat" => (
-                    "copilot-chat".to_string(),
-                    copilot_chat::collect_path(&path)?,
-                ),
-                "llm-cli" => ("llm-cli".to_string(), llm_cli::collect_path(&path)?),
-                "continue-dev" => (
-                    "continue-dev".to_string(),
-                    continue_dev::collect_path(&path)?,
-                ),
-                "aider" => ("aider".to_string(), aider::collect_path(&path)?),
-                "lmstudio" => ("lmstudio".to_string(), lmstudio::collect_path(&path)?),
-                "auto" => auto_import_path(&path)?,
-                other => {
-                    let ef = ExportFormat::from_str(other)?;
-                    exports::import_export(&path, ef)?
-                }
+            take_skip_counts();
+            let (result, skips) = if let Err(err) = std::fs::metadata(&path) {
+                note_skipped_file(&path, &err);
+                (
+                    Err(err).with_context(|| format!("Reading {}", path.display())),
+                    take_skip_counts(),
+                )
+            } else if fmt == "auto" {
+                auto_import_path(&path)
+            } else {
+                let result = import_path(&path, &fmt);
+                (result, take_skip_counts())
             };
+            let skip_summary = pipeline::render_skip_summary([&skips], verbose);
+            if result.is_err() {
+                eprint!("{skip_summary}");
+            }
+            let (source_name, events) = result?;
 
             let st = db.insert_events(&source_name, &events)?;
             println!(
@@ -318,6 +303,7 @@ fn main() -> Result<()> {
                 st.inserted,
                 st.skipped_duplicates
             );
+            print!("{skip_summary}");
         }
 
         Commands::SyncApi {
@@ -481,69 +467,94 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn auto_import_path(path: &Path) -> Result<(String, Vec<tusage::model::UsageEvent>)> {
+type ImportResult = Result<(String, Vec<UsageEvent>)>;
+
+fn import_path(path: &Path, format: &str) -> ImportResult {
+    let local = |source: &str, result: Result<Vec<UsageEvent>>| {
+        result
+            .map(|events| (source.to_string(), events))
+            .inspect_err(|err| note_skipped_file(path, err))
+    };
+    match format {
+        "claude-code" => local(format, claude_code::collect_path(path)),
+        "cursor-csv" | "cursor-vscdb" | "cursor" => local("cursor", cursor::collect_path(path)),
+        "cursor-local" | "cursor-agent" => local(format, cursor::collect_path(path)),
+        "grok-build" => local(format, grok_build::collect_grok_build(path)),
+        "grok-bot" => local(format, grok_build::collect_grok_bot(path)),
+        "gemini-cli" => local(format, gemini_cli::collect_path(path)),
+        "antigravity" => local(format, antigravity::collect_path(path)),
+        "codex-cli" => local(format, codex_cli::collect_path(path)),
+        "opencode" => local(format, opencode::collect_path(path)),
+        "cline" | "roo-code" | "kilo-code" => local(format, cline_roo::collect_path(path, format)),
+        "copilot-chat" => local(format, copilot_chat::collect_path(path)),
+        "llm-cli" => local(format, llm_cli::collect_path(path)),
+        "continue-dev" => local(format, continue_dev::collect_path(path)),
+        "aider" => local(format, aider::collect_path(path)),
+        "lmstudio" => local(format, lmstudio::collect_path(path)),
+        "export-auto" => exports::import_export(path, ExportFormat::Auto),
+        other => exports::import_export(path, ExportFormat::from_str(other)?),
+    }
+}
+
+fn auto_import_path(path: &Path) -> (ImportResult, SkipCounts) {
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_lowercase();
 
-    if ext == "csv" {
-        return Ok(("cursor-csv".to_string(), cursor::collect_path(path)?));
-    }
-    if ext == "vscdb" {
-        return Ok(("cursor-local".to_string(), cursor::collect_path(path)?));
-    }
-    if ext == "db" || ext == "sqlite" {
-        for (name, evs) in [
-            ("opencode", opencode::collect_path(path)?),
-            ("llm-cli", llm_cli::collect_path(path)?),
-            ("cursor-local", cursor::collect_path(path)?),
-        ] {
-            if !evs.is_empty() {
-                return Ok((name.to_string(), evs));
+    let formats: &[&str] = match ext.as_str() {
+        "csv" => {
+            let result = import_path(path, "cursor-csv")
+                .map(|(_, events)| ("cursor-csv".to_string(), events));
+            return (result, take_skip_counts());
+        }
+        "vscdb" => return (import_path(path, "cursor-local"), take_skip_counts()),
+        "zip" => return (import_path(path, "export-auto"), take_skip_counts()),
+        "md" => return (import_path(path, "aider"), take_skip_counts()),
+        "db" | "sqlite" => &["opencode", "llm-cli", "cursor-local"],
+        "jsonl" => &[
+            "claude-code",
+            "grok-build",
+            "codex-cli",
+            "antigravity",
+            "copilot-chat",
+            "continue-dev",
+            "aider",
+            "cursor-agent",
+        ],
+        _ => &[
+            "export-auto",
+            "gemini-cli",
+            "antigravity",
+            "opencode",
+            "cline",
+            "grok-build",
+        ],
+    };
+
+    let mut best_skips = SkipCounts::default();
+    for &format in formats {
+        take_skip_counts();
+        let result = import_path(path, format);
+        let skips = take_skip_counts();
+        if let Ok((_, events)) = &result {
+            if !events.is_empty() || format == "export-auto" {
+                return (result, skips);
             }
         }
-    }
-    if ext == "md" {
-        return Ok(("aider".to_string(), aider::collect_path(path)?));
-    }
-    if ext == "jsonl" {
-        for (name, evs) in [
-            ("claude-code", claude_code::collect_path(path)?),
-            ("grok-build", grok_build::collect_grok_build(path)?),
-            ("codex-cli", codex_cli::collect_path(path)?),
-            ("antigravity", antigravity::collect_path(path)?),
-            ("copilot-chat", copilot_chat::collect_path(path)?),
-            ("continue-dev", continue_dev::collect_path(path)?),
-            ("aider", aider::collect_path(path)?),
-            ("cursor-agent", cursor::collect_path(path)?),
-        ] {
-            if !evs.is_empty() {
-                return Ok((name.to_string(), evs));
-            }
+        // Each probe reads the same file, so keep one set of diagnostics.
+        if (skips.lines, skips.files) > (best_skips.lines, best_skips.files) {
+            best_skips = skips;
         }
     }
 
-    if let Ok(res) = exports::import_export(path, ExportFormat::Auto) {
-        return Ok(res);
-    }
-
-    for (name, evs) in [
-        ("gemini-cli", gemini_cli::collect_path(path)?),
-        ("antigravity", antigravity::collect_path(path)?),
-        ("opencode", opencode::collect_path(path)?),
-        ("cline", cline_roo::collect_path(path, "cline")?),
-        ("grok-build", grok_build::collect_grok_build(path)?),
-    ] {
-        if !evs.is_empty() {
-            return Ok((name.to_string(), evs));
-        }
-    }
-
-    anyhow::bail!(
-        "Could not auto-detect format for {}. Try specifying --format.",
-        path.display()
+    (
+        Err(anyhow::anyhow!(
+            "Could not auto-detect format for {}. Try specifying --format.",
+            path.display()
+        )),
+        best_skips,
     )
 }
 

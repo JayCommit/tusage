@@ -75,6 +75,8 @@ pub struct UsageEvent {
     pub cache_write_tokens: u64,
     pub reasoning_tokens: u64,
     pub cost_usd: Option<f64>,
+    #[serde(default)]
+    pub cost_is_fallback: bool,
     pub accuracy: TokenAccuracy,
     pub session_id: Option<String>,
     pub project: Option<String>,
@@ -140,6 +142,7 @@ pub struct AggregateRow {
     pub exact_tokens: u64,
     pub estimated_tokens: u64,
     pub cost_usd: f64,
+    pub fallback_cost_usd: f64,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]

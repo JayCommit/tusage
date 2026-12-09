@@ -1,7 +1,7 @@
 use crate::collectors::common::{canonical_provider, open_sqlite_ro, sqlite_table_exists};
 use crate::collectors::parse_timestamp_str;
 use crate::model::{deterministic_id, SourceKind, TokenAccuracy, UsageEvent};
-use crate::pricing::estimate_cost_usd;
+use crate::pricing::estimate_cost_with_provider;
 use crate::tokenizer::count_tokens;
 use anyhow::Result;
 use jiff::Timestamp;
@@ -35,7 +35,8 @@ pub fn collect_path(path: &Path) -> Result<Vec<UsageEvent>> {
         ))
     })?;
 
-    for r in rows.flatten() {
+    for r in rows {
+        let r = r?;
         let (row_id, model_opt, prompt_opt, resp_opt, conv_id, dt_opt, in_opt, out_opt) = r;
         let model = model_opt.unwrap_or_else(|| "llm-unknown".to_string());
         let timestamp = dt_opt
@@ -66,7 +67,7 @@ pub fn collect_path(path: &Path) -> Result<Vec<UsageEvent>> {
         };
 
         let provider = canonical_provider("", &model, "llm-cli");
-        let cost_usd = estimate_cost_usd(&model, input, output, 0, 0, 0);
+        let cost = estimate_cost_with_provider(&provider, &model, input, output, 0, 0, 0);
         let id = deterministic_id(&["llm-cli", &row_id]);
 
         events.push(UsageEvent {
@@ -81,7 +82,8 @@ pub fn collect_path(path: &Path) -> Result<Vec<UsageEvent>> {
             cache_read_tokens: 0,
             cache_write_tokens: 0,
             reasoning_tokens: 0,
-            cost_usd,
+            cost_usd: cost.map(|cost| cost.usd),
+            cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
             accuracy,
             session_id: conv_id,
             project: None,

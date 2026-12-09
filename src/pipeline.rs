@@ -1,6 +1,8 @@
 use crate::collectors::{
-    aider, antigravity, apis, claude_code, cline_roo, codex_cli, continue_dev, copilot_chat,
-    cursor, downloads, gemini_cli, grok_build, llm_cli, lmstudio, opencode,
+    aider, antigravity, apis, claude_code, cline_roo, codex_cli,
+    common::{note_skipped_file, take_skip_counts, SkipCounts},
+    continue_dev, copilot_chat, cursor, downloads, gemini_cli, grok_build, llm_cli, lmstudio,
+    opencode,
 };
 use crate::db::{Database, GroupBy};
 use crate::discovery::{
@@ -51,6 +53,7 @@ pub struct CollectorRunRow {
     pub scanned: usize,
     pub inserted: usize,
     pub notes: String,
+    pub skips: SkipCounts,
 }
 
 #[derive(Debug, Clone)]
@@ -113,7 +116,13 @@ pub fn run_collect_pipeline(db: &mut Database, opts: &CollectOptions) -> Result<
         if !matches_filter(src.kind, &src.label) {
             continue;
         }
-        match collect_local_source(src) {
+        take_skip_counts();
+        let result = collect_local_source(src);
+        if let Err(err) = &result {
+            note_skipped_file(&src.path, err);
+        }
+        let skips = take_skip_counts();
+        match result {
             Ok(evs) => {
                 let st = db.insert_events(&src.label, &evs)?;
                 rows.push(CollectorRunRow {
@@ -122,6 +131,7 @@ pub fn run_collect_pipeline(db: &mut Database, opts: &CollectOptions) -> Result<
                     status: if st.scanned > 0 { "ok" } else { "empty" },
                     scanned: st.scanned,
                     inserted: st.inserted,
+                    skips,
                     notes: src.path.display().to_string(),
                 });
             }
@@ -132,6 +142,7 @@ pub fn run_collect_pipeline(db: &mut Database, opts: &CollectOptions) -> Result<
                     status: "warn",
                     scanned: 0,
                     inserted: 0,
+                    skips,
                     notes: format!("skipped: {e}"),
                 });
             }
@@ -146,7 +157,10 @@ pub fn run_collect_pipeline(db: &mut Database, opts: &CollectOptions) -> Result<
                 .and_then(|s| s.to_str())
                 .unwrap_or("export")
                 .to_string();
-            match downloads::collect_candidate(cand) {
+            take_skip_counts();
+            let result = downloads::collect_candidate(cand);
+            let skips = take_skip_counts();
+            match result {
                 Some((src_name, evs)) => {
                     let st = db.insert_events(&src_name, &evs)?;
                     rows.push(CollectorRunRow {
@@ -155,6 +169,7 @@ pub fn run_collect_pipeline(db: &mut Database, opts: &CollectOptions) -> Result<
                         status: "ok",
                         scanned: st.scanned,
                         inserted: st.inserted,
+                        skips,
                         notes: fname,
                     });
                 }
@@ -165,6 +180,7 @@ pub fn run_collect_pipeline(db: &mut Database, opts: &CollectOptions) -> Result<
                         status: "skipped",
                         scanned: 0,
                         inserted: 0,
+                        skips,
                         notes: format!("{fname} (not an AI export)"),
                     });
                 }
@@ -180,7 +196,11 @@ pub fn run_collect_pipeline(db: &mut Database, opts: &CollectOptions) -> Result<
             if !tried_providers.insert(cred.provider) {
                 continue;
             }
-            let row = sync_discovered_credential(db, cred, since, until)?;
+            take_skip_counts();
+            let result = sync_discovered_credential(db, cred, since, until);
+            let skips = take_skip_counts();
+            let mut row = result?;
+            row.skips = skips;
             rows.push(row);
         }
     }
@@ -259,6 +279,7 @@ fn sync_discovered_credential(
             if !cred.is_admin_key {
                 return Ok(CollectorRunRow {
                     collector: "openai-api".into(),
+                    skips: SkipCounts::default(),
                     category: "api",
                     status: "needs-admin",
                     scanned: 0,
@@ -274,6 +295,7 @@ fn sync_discovered_credential(
                     let st = db.insert_events("openai-api", &evs)?;
                     Ok(CollectorRunRow {
                         collector: "openai-api".into(),
+                        skips: SkipCounts::default(),
                         category: "api",
                         status: "ok",
                         scanned: st.scanned,
@@ -283,6 +305,7 @@ fn sync_discovered_credential(
                 }
                 Err(e) => Ok(CollectorRunRow {
                     collector: "openai-api".into(),
+                    skips: SkipCounts::default(),
                     category: "api",
                     status: "warn",
                     scanned: 0,
@@ -295,6 +318,7 @@ fn sync_discovered_credential(
             if !cred.is_admin_key {
                 return Ok(CollectorRunRow {
                     collector: "anthropic-api".into(),
+                    skips: SkipCounts::default(),
                     category: "api",
                     status: "needs-admin",
                     scanned: 0,
@@ -310,6 +334,7 @@ fn sync_discovered_credential(
                     let st = db.insert_events("anthropic-api", &evs)?;
                     Ok(CollectorRunRow {
                         collector: "anthropic-api".into(),
+                        skips: SkipCounts::default(),
                         category: "api",
                         status: "ok",
                         scanned: st.scanned,
@@ -319,6 +344,7 @@ fn sync_discovered_credential(
                 }
                 Err(e) => Ok(CollectorRunRow {
                     collector: "anthropic-api".into(),
+                    skips: SkipCounts::default(),
                     category: "api",
                     status: "warn",
                     scanned: 0,
@@ -332,6 +358,7 @@ fn sync_discovered_credential(
                 let st = db.insert_events("openrouter-api", &evs)?;
                 Ok(CollectorRunRow {
                     collector: "openrouter-api".into(),
+                    skips: SkipCounts::default(),
                     category: "api",
                     status: "ok",
                     scanned: st.scanned,
@@ -341,6 +368,7 @@ fn sync_discovered_credential(
             }
             Err(e) => Ok(CollectorRunRow {
                 collector: "openrouter-api".into(),
+                skips: SkipCounts::default(),
                 category: "api",
                 status: "warn",
                 scanned: 0,
@@ -350,6 +378,7 @@ fn sync_discovered_credential(
         },
         ApiProvider::Gemini | ApiProvider::Xai => Ok(CollectorRunRow {
             collector: format!("{}-api", cred.provider.as_str()),
+            skips: SkipCounts::default(),
             category: "api",
             status: "local-only",
             scanned: 0,
@@ -367,12 +396,58 @@ fn truncate(s: &str, max: usize) -> String {
     }
 }
 
+pub fn render_skip_summary<'a>(
+    counts: impl IntoIterator<Item = &'a SkipCounts>,
+    verbose: bool,
+) -> String {
+    let mut files = 0;
+    let mut lines = 0;
+    let mut examples = String::new();
+    for count in counts {
+        files += count.files;
+        lines += count.lines;
+        if verbose {
+            for example in &count.examples {
+                examples.push_str(&format!("    {example}\n"));
+            }
+        }
+    }
+    if files == 0 && lines == 0 {
+        return String::new();
+    }
+
+    let mut parts = Vec::new();
+    if files > 0 {
+        let label = if files == 1 { "file" } else { "files" };
+        parts.push(format!("{files} unreadable {label}"));
+    }
+    if lines > 0 {
+        let label = if lines == 1 { "line" } else { "lines" };
+        parts.push(format!("{lines} malformed {label}"));
+    }
+    let hint = if verbose {
+        ""
+    } else {
+        " (run with -v to see which)"
+    };
+    format!(
+        "  Skipped {}{hint}
+{examples}",
+        parts.join(" and ")
+    )
+}
+
 pub fn render_pipeline_report(outcome: &PipelineOutcome, verbose: bool) -> String {
     let mut out = String::new();
     let active_rows: Vec<&CollectorRunRow> = outcome
         .rows
         .iter()
-        .filter(|r| verbose || (r.status != "empty" && r.status != "skipped"))
+        .filter(|r| {
+            verbose
+                || r.skips.files > 0
+                || r.skips.lines > 0
+                || (r.status != "empty" && r.status != "skipped")
+        })
         .collect();
     let hidden_empty = outcome.rows.len().saturating_sub(active_rows.len());
 
@@ -425,6 +500,11 @@ pub fn render_pipeline_report(outcome: &PipelineOutcome, verbose: bool) -> Strin
             "  ({hidden_empty} additional empty/skipped {noun} checked — pass -v to list all)\n"
         ));
     }
+
+    out.push_str(&render_skip_summary(
+        outcome.rows.iter().map(|row| &row.skips),
+        verbose,
+    ));
 
     if !outcome.api_overlap_providers.is_empty() {
         out.push_str(&format!(

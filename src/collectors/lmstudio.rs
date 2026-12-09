@@ -1,3 +1,4 @@
+use crate::collectors::common::note_skipped_file;
 use crate::collectors::parse_timestamp_value;
 use crate::model::{deterministic_id, SourceKind, TokenAccuracy, UsageEvent};
 use crate::tokenizer::count_tokens;
@@ -19,7 +20,9 @@ pub fn collect_path(path: &Path) -> Result<Vec<UsageEvent>> {
         {
             let p = entry.path();
             if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("json") {
-                let _ = parse_conversation_file(p, &mut events);
+                if let Err(err) = parse_conversation_file(p, &mut events) {
+                    note_skipped_file(p, &err);
+                }
             }
         }
     }
@@ -123,6 +126,7 @@ pub fn parse_conversation_file(path: &Path, out: &mut Vec<UsageEvent>) -> Result
             cache_write_tokens: 0,
             reasoning_tokens: 0,
             cost_usd: Some(0.0),
+            cost_is_fallback: false,
             accuracy,
             session_id: Some(conv_id.clone()),
             project: None,

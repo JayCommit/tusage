@@ -1,3 +1,4 @@
+use crate::collectors::common::note_skipped_file;
 use crate::collectors::{common, parse_timestamp_value};
 use crate::model::{deterministic_id, SourceKind, TokenAccuracy, UsageEvent};
 use crate::pricing::estimate_cost_with_provider;
@@ -12,7 +13,9 @@ pub fn collect_path(path: &Path) -> Result<Vec<UsageEvent>> {
         parse_session_file(path, &mut events)?;
     } else if path.is_dir() {
         for p in common::walk_files_by_ext(path, &["json"], 8) {
-            let _ = parse_session_file(&p, &mut events);
+            if let Err(err) = parse_session_file(&p, &mut events) {
+                note_skipped_file(&p, &err);
+            }
         }
     }
     Ok(events)
@@ -88,7 +91,7 @@ pub fn parse_session_file(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> 
 
         let id = deterministic_id(&["gemini-cli", session_id.as_deref().unwrap_or(""), &msg_id]);
 
-        let cost_usd =
+        let cost =
             estimate_cost_with_provider("gemini", &model, input, output, cache_read, 0, reasoning);
 
         out.push(UsageEvent {
@@ -103,7 +106,8 @@ pub fn parse_session_file(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> 
             cache_read_tokens: cache_read,
             cache_write_tokens: 0,
             reasoning_tokens: reasoning,
-            cost_usd,
+            cost_usd: cost.map(|cost| cost.usd),
+            cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
             accuracy,
             session_id: session_id.clone(),
             project: v

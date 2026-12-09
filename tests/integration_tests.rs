@@ -606,6 +606,7 @@ fn test_html_xss_and_csv_formula_injection_sanitization() {
         exact_tokens: 1500,
         estimated_tokens: 0,
         cost_usd: 1234.56,
+        fallback_cost_usd: 0.0,
     };
     let malicious_row = AggregateRow {
         key: "evil</script><script>alert(1)</script>&test".to_string(),
@@ -642,6 +643,7 @@ fn test_html_xss_and_csv_formula_injection_sanitization() {
         cache_write_tokens: 0,
         reasoning_tokens: 0,
         cost_usd: Some(0.01),
+        cost_is_fallback: false,
         accuracy: TokenAccuracy::Exact,
         session_id: Some("-1+1".to_string()),
         project: Some("+cmd|' /C calc'!A0".to_string()),
@@ -799,6 +801,7 @@ fn test_db_monotonic_upsert_filters_grouping_reset_and_permissions() {
         cache_write_tokens: 0,
         reasoning_tokens: 0,
         cost_usd: Some(0.0045),
+        cost_is_fallback: false,
         accuracy: TokenAccuracy::Exact,
         session_id: None,
         project: None,
@@ -827,6 +830,7 @@ fn test_db_monotonic_upsert_filters_grouping_reset_and_permissions() {
         cache_write_tokens: 0,
         reasoning_tokens: 0,
         cost_usd: Some(0.009),
+        cost_is_fallback: false,
         accuracy: TokenAccuracy::Exact,
         session_id: None,
         project: None,
@@ -942,6 +946,7 @@ fn test_malformed_inputs_credential_validation_and_accuracy_label() {
         exact_tokens: 1_000_000,
         estimated_tokens: 100,
         cost_usd: 5.0,
+        fallback_cost_usd: 0.0,
     };
     let strip = terminal::render_kpi_strip(&mixed_totals, None);
     assert!(!strip.contains("100% exact"));
@@ -1079,6 +1084,7 @@ fn test_final_audit_regressions() {
         cache_write_tokens: 0,
         reasoning_tokens: 0,
         cost_usd: None,
+        cost_is_fallback: false,
         accuracy: TokenAccuracy::Exact,
         session_id: None,
         project: None,

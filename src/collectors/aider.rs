@@ -1,11 +1,10 @@
-use crate::collectors::common::{self, canonical_provider};
+use crate::collectors::common::{self, canonical_provider, read_jsonl_line};
 use crate::collectors::{parse_timestamp_str, parse_timestamp_value};
 use crate::model::{deterministic_id, format_timestamp, SourceKind, TokenAccuracy, UsageEvent};
-use crate::pricing::estimate_cost_usd;
+use crate::pricing::{estimate_cost_with_provider, CostEstimate};
 use crate::tokenizer::count_tokens;
 use anyhow::Result;
 use jiff::Timestamp;
-use serde_json::Value;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -35,11 +34,7 @@ fn parse_analytics_jsonl(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
     let fallback_ts = common::file_mtime_utc(path);
 
     for (idx, line) in reader.lines().enumerate() {
-        let line = match line {
-            Ok(l) if !l.trim().is_empty() => l,
-            _ => continue,
-        };
-        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+        let Some(v) = read_jsonl_line(path, idx + 1, line)? else {
             continue;
         };
 
@@ -72,17 +67,19 @@ fn parse_analytics_jsonl(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
             .and_then(parse_timestamp_value);
         let timestamp = explicit_ts.unwrap_or(fallback_ts);
 
-        let cost_usd = props
+        let provider = canonical_provider("", &model, "aider");
+        let cost = props
             .get("cost")
             .and_then(|x| x.as_f64())
-            .or_else(|| estimate_cost_usd(&model, input, output, 0, 0, 0));
+            .map(CostEstimate::reported)
+            .or_else(|| estimate_cost_with_provider(&provider, &model, input, output, 0, 0, 0));
 
         let ts_key = explicit_ts.map(format_timestamp).unwrap_or_default();
         let id = deterministic_id(&["aider-analytics", file_name, &idx.to_string(), &ts_key]);
         out.push(UsageEvent {
             id,
             timestamp,
-            provider: canonical_provider("", &model, "aider"),
+            provider,
             source: "aider".to_string(),
             source_kind: SourceKind::LocalLog,
             model,
@@ -91,7 +88,8 @@ fn parse_analytics_jsonl(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
             cache_read_tokens: 0,
             cache_write_tokens: 0,
             reasoning_tokens: 0,
-            cost_usd,
+            cost_usd: cost.map(|cost| cost.usd),
+            cost_is_fallback: cost.is_some_and(|cost| cost.fallback),
             accuracy: TokenAccuracy::Exact,
             session_id: None,
             project: path.parent().map(|p| p.display().to_string()),
@@ -138,6 +136,7 @@ fn parse_chat_history_md(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
                 cache_write_tokens: 0,
                 reasoning_tokens: 0,
                 cost_usd: None,
+                cost_is_fallback: false,
                 accuracy: TokenAccuracy::Estimated,
                 session_id: Some(format!("aider-{sess_idx}")),
                 project: path.parent().map(|p| p.display().to_string()),
