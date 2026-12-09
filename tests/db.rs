@@ -2,7 +2,6 @@ mod common;
 
 use common::{sample_database, sample_path};
 use jiff::Timestamp;
-use tempfile::tempdir;
 use tusage::{
     collectors::{
         claude_code, codex_cli,
@@ -62,7 +61,7 @@ fn parser_version_refresh_preserves_manual_imports() {
 #[cfg(unix)]
 #[test]
 fn database_and_parent_have_private_permissions() {
-    let dir = tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("secure_sub").join("usage.db");
     Database::open(&db_path).unwrap();
     use std::os::unix::fs::PermissionsExt;
