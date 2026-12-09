@@ -3,7 +3,7 @@ use crate::collectors::parse_timestamp_value;
 use crate::model::{deterministic_id, SourceKind, TokenAccuracy, UsageEvent};
 use crate::pricing::estimate_cost_usd;
 use anyhow::Result;
-use chrono::Utc;
+use jiff::Timestamp;
 use serde_json::Value;
 use std::path::Path;
 use walkdir::WalkDir;
@@ -88,7 +88,7 @@ fn parse_message_value(v: &Value, fallback_id: &str) -> Option<UsageEvent> {
         .or_else(|| v.pointer("/time/completed"))
         .or_else(|| v.get("createdAt"))
         .and_then(parse_timestamp_value)
-        .unwrap_or_else(Utc::now);
+        .unwrap_or_else(Timestamp::now);
 
     let msg_id = v.get("id").and_then(|s| s.as_str()).unwrap_or(fallback_id);
     let session_id = v

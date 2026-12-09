@@ -2,11 +2,11 @@ use crate::collectors::common::{
     canonical_provider, extract_json_text, open_sqlite_ro, sqlite_table_exists, walk_files_by_ext,
 };
 use crate::collectors::parse_timestamp_value;
-use crate::model::{deterministic_id, SourceKind, TokenAccuracy, UsageEvent};
+use crate::model::{deterministic_id, format_timestamp, SourceKind, TokenAccuracy, UsageEvent};
 use crate::pricing::estimate_cost_with_provider;
 use crate::tokenizer::count_tokens;
 use anyhow::Result;
-use chrono::Utc;
+use jiff::Timestamp;
 use rusqlite::types::ValueRef;
 use serde_json::Value;
 use std::fs::File;
@@ -99,8 +99,8 @@ pub fn parse_conversation_db(path: &Path, out: &mut Vec<UsageEvent>) -> Result<(
         .metadata()
         .and_then(|m| m.modified())
         .ok()
-        .map(chrono::DateTime::<Utc>::from)
-        .unwrap_or_else(Utc::now);
+        .and_then(|time| Timestamp::try_from(time).ok())
+        .unwrap_or_else(Timestamp::now);
 
     let mut stmt = conn.prepare("SELECT idx, data FROM gen_metadata ORDER BY idx ASC")?;
     let rows = stmt.query_map([], |row| {
@@ -400,8 +400,8 @@ fn parse_antigravity_jsonl(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()>
         .metadata()
         .and_then(|m| m.modified())
         .ok()
-        .map(chrono::DateTime::<Utc>::from)
-        .unwrap_or_else(Utc::now);
+        .and_then(|time| Timestamp::try_from(time).ok())
+        .unwrap_or_else(Timestamp::now);
 
     for (idx, line_res) in reader.lines().enumerate() {
         let line = match line_res {
@@ -465,7 +465,7 @@ fn parse_antigravity_jsonl(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()>
             {
                 let uncached_in = input.saturating_sub(cached);
                 let provider = canonical_provider("", &model, "gemini");
-                let ts_key = explicit_ts.map(|t| t.to_rfc3339()).unwrap_or_default();
+                let ts_key = explicit_ts.map(format_timestamp).unwrap_or_default();
                 let id = deterministic_id(&[
                     "antigravity-v4",
                     &session_id,
@@ -565,8 +565,8 @@ fn parse_antigravity_json(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> 
         .metadata()
         .and_then(|m| m.modified())
         .ok()
-        .map(chrono::DateTime::<Utc>::from)
-        .unwrap_or_else(Utc::now);
+        .and_then(|time| Timestamp::try_from(time).ok())
+        .unwrap_or_else(Timestamp::now);
 
     let turns = v
         .get("messages")

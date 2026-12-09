@@ -2,7 +2,7 @@ use crate::collectors::parse_timestamp_value;
 use crate::model::{deterministic_id, SourceKind, TokenAccuracy, UsageEvent};
 use crate::tokenizer::count_tokens;
 use anyhow::Result;
-use chrono::Utc;
+use jiff::Timestamp;
 use serde_json::Value;
 use std::path::Path;
 use walkdir::WalkDir;
@@ -46,7 +46,7 @@ pub fn parse_conversation_file(path: &Path, out: &mut Vec<UsageEvent>) -> Result
     let conv_ts = v
         .get("createdAt")
         .and_then(parse_timestamp_value)
-        .unwrap_or_else(Utc::now);
+        .unwrap_or_else(Timestamp::now);
 
     for (idx, msg) in messages.iter().enumerate() {
         let version = msg

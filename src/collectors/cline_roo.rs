@@ -1,6 +1,6 @@
 use crate::collectors::common::{self, canonical_provider};
 use crate::collectors::parse_timestamp_value;
-use crate::model::{deterministic_id, SourceKind, TokenAccuracy, UsageEvent};
+use crate::model::{deterministic_id, format_timestamp, SourceKind, TokenAccuracy, UsageEvent};
 use crate::pricing::estimate_cost_usd;
 use anyhow::Result;
 use serde_json::Value;
@@ -97,7 +97,7 @@ pub fn parse_ui_messages_file(
             .and_then(|x| x.as_f64())
             .or_else(|| estimate_cost_usd(&model, input, output, cache_read, cache_write, 0));
 
-        let ts_key = explicit_ts.map(|t| t.to_rfc3339()).unwrap_or_default();
+        let ts_key = explicit_ts.map(format_timestamp).unwrap_or_default();
         let id = deterministic_id(&[source_label, &task_id, &idx.to_string(), &ts_key]);
         let provider = canonical_provider("", &model, source_label);
 

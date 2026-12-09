@@ -13,7 +13,7 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Rust and cross-compile tools
         run: |
@@ -63,6 +63,24 @@ jobs:
           (cd dist && sha256sum tusage-linux-x86_64 tusage-linux-x86_64.tar.gz tusage-windows-x86_64.exe tusage-windows-x86_64.zip > SHA256SUMS.txt)
 
           ls -lh dist/
+
+      - name: Smoke test the Linux binary
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          BIN="$PWD/dist/tusage-linux-x86_64"
+          SMOKE_HOME="$(mktemp -d)"
+
+          VERSION_OUT="$("$BIN" --version)"
+          echo "$VERSION_OUT"
+          if [ "$VERSION_OUT" != "tusage ${TAG#v}" ]; then
+            echo "Expected 'tusage ${TAG#v}', got '$VERSION_OUT'" >&2
+            exit 1
+          fi
+
+          # Empty home directory: discover finds nothing but must still exit cleanly
+          HOME="$SMOKE_HOME" "$BIN" --db "$SMOKE_HOME/smoke.db" discover --no-downloads
 
       - name: Create GitHub release
         env:

@@ -1,10 +1,10 @@
 use crate::collectors::common::{self, canonical_provider};
 use crate::collectors::{parse_timestamp_str, parse_timestamp_value};
-use crate::model::{deterministic_id, SourceKind, TokenAccuracy, UsageEvent};
+use crate::model::{deterministic_id, format_timestamp, SourceKind, TokenAccuracy, UsageEvent};
 use crate::pricing::estimate_cost_usd;
 use crate::tokenizer::count_tokens;
 use anyhow::Result;
-use chrono::Utc;
+use jiff::Timestamp;
 use serde_json::Value;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -77,7 +77,7 @@ fn parse_analytics_jsonl(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
             .and_then(|x| x.as_f64())
             .or_else(|| estimate_cost_usd(&model, input, output, 0, 0, 0));
 
-        let ts_key = explicit_ts.map(|t| t.to_rfc3339()).unwrap_or_default();
+        let ts_key = explicit_ts.map(format_timestamp).unwrap_or_default();
         let id = deterministic_id(&["aider-analytics", file_name, &idx.to_string(), &ts_key]);
         out.push(UsageEvent {
             id,
@@ -112,7 +112,7 @@ fn parse_chat_history_md(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
     let flush = |out: &mut Vec<UsageEvent>,
                  path: &Path,
                  sess_idx: usize,
-                 ts: chrono::DateTime<Utc>,
+                 ts: Timestamp,
                  ts_key: &str,
                  u_buf: &mut String,
                  a_buf: &mut String| {
@@ -163,7 +163,7 @@ fn parse_chat_history_md(path: &Path, out: &mut Vec<UsageEvent>) -> Result<()> {
             session_idx += 1;
             if let Some(ts) = parse_timestamp_str(rest) {
                 current_ts = ts;
-                current_ts_key = ts.to_rfc3339();
+                current_ts_key = format_timestamp(ts);
             } else {
                 current_ts_key.clear();
             }

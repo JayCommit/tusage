@@ -3,11 +3,11 @@ use crate::collectors::common::{
     walk_files_by_ext,
 };
 use crate::collectors::parse_timestamp_value;
-use crate::model::{deterministic_id, SourceKind, TokenAccuracy, UsageEvent};
+use crate::model::{deterministic_id, format_timestamp, SourceKind, TokenAccuracy, UsageEvent};
 use crate::pricing::estimate_cost_with_provider;
 use crate::tokenizer::count_tokens;
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::fs::File;
@@ -20,7 +20,7 @@ struct GrokSessionMeta {
     session_id: String,
     project: Option<String>,
     model: String,
-    timestamp: DateTime<Utc>,
+    timestamp: Timestamp,
     title: Option<String>,
 }
 
@@ -121,8 +121,8 @@ fn read_session_meta(session_dir: &Path) -> GrokSessionMeta {
             .metadata()
             .and_then(|m| m.modified())
             .ok()
-            .map(DateTime::<Utc>::from)
-            .unwrap_or_else(Utc::now),
+            .and_then(|time| Timestamp::try_from(time).ok())
+            .unwrap_or_else(Timestamp::now),
         title: None,
     };
 
@@ -191,7 +191,7 @@ fn parse_grok_chat_history_jsonl(
         .metadata()
         .and_then(|m| m.modified())
         .ok()
-        .map(DateTime::<Utc>::from)
+        .and_then(|time| Timestamp::try_from(time).ok())
         .unwrap_or(meta.timestamp);
 
     for (idx, line_res) in reader.lines().enumerate() {
@@ -431,8 +431,8 @@ fn build_grok_event(
     source: &str,
     model_name: &str,
     u: &Value,
-    timestamp: DateTime<Utc>,
-    explicit_ts: Option<DateTime<Utc>>,
+    timestamp: Timestamp,
+    explicit_ts: Option<Timestamp>,
     session_id: Option<&str>,
     project: Option<&str>,
     line_idx: usize,
@@ -506,7 +506,7 @@ fn build_grok_event(
             )
         });
 
-    let ts_key = explicit_ts.map(|t| t.to_rfc3339()).unwrap_or_default();
+    let ts_key = explicit_ts.map(format_timestamp).unwrap_or_default();
     let id = deterministic_id(&[
         source,
         session_id.unwrap_or(""),
