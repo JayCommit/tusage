@@ -9,6 +9,8 @@ tusage discover   # read-only inventory of what it found, nothing is stored
 
 Think of [ccusage](https://github.com/ryoppippi/ccusage), but for every tool at once, not just Claude Code.
 
+![tusage summary output, generated from made-up data](docs/screenshot.png)
+
 ## Install
 
 macOS and Linux:

@@ -9,7 +9,7 @@ use std::path::Path;
 use std::str::FromStr;
 
 /// Bump when local log parsing changes to auto-refresh stale `local_log` rows.
-pub const CURRENT_PARSER_VERSION: u32 = 6;
+pub const CURRENT_PARSER_VERSION: u32 = 7;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupBy {
